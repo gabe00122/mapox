@@ -1339,6 +1339,104 @@ fn the_render_state_shows_the_hidden_and_not_the_dead() {
     assert_eq!(render.agent_positions.len(), 8);
 }
 
+/// What the bird's-eye view shows at column `x` of row `row` of the manifest.
+fn manifest(env: &Mutiny, x: i32, row: i32) -> MutinyObs {
+    let mut render = GridRenderState::default();
+    env.render_state_into(&mut render);
+    MutinyObs::from_id(render.tilemap[env.geometry.manifest_cell(x, row).idx()])
+}
+
+/// The manifest's row for `id`: the agent, its role and its meeting button.
+fn manifest_row(env: &Mutiny, id: usize) -> [MutinyObs; 3] {
+    let x = id as i32 / MANIFEST_ROWS * MANIFEST_COLUMN;
+    let row = 2 + id as i32 % MANIFEST_ROWS;
+    [0, 1, 2].map(|part| manifest(env, x + part, row))
+}
+
+/// The manifest tells the bird's-eye view what the crew are left to guess:
+/// the presses still owed, who the traitors are, and who has a vote left to
+/// call.
+#[test]
+fn the_manifest_shows_the_chores_the_traitors_and_the_meetings_used() {
+    let (mut env, mut buffers) = start(frigate());
+    let (traitors, crew) = sides(&env);
+    let color = |id: usize| env.state.members[id].color;
+    let (caller, turncoat) = (crew[0], traitors[0]);
+    let (caller_color, turncoat_color) = (color(caller), color(turncoat));
+
+    let owed = |env: &Mutiny| [0, 1, 2, 3].map(|x| manifest(env, x, 0));
+    assert_eq!(owed(&env), [UiChores, UI, Digit7, Digit2]);
+    for id in 0..env.num_agents() {
+        let role = if traitors.contains(&id) {
+            UiRoleTraitor
+        } else {
+            UI
+        };
+        let row = [MutinyObs::crew(color(id)), role, MeetingButton];
+        assert_eq!(manifest_row(&env, id), row);
+    }
+    // no one wears the last two colors, and no one is in the last two rows
+    for id in 8..MAX_CREW {
+        assert_eq!(manifest_row(&env, id), [UI; 3]);
+    }
+
+    press_lit(&mut env, &mut buffers, crew[1]);
+    assert_eq!(owed(&env), [UiChores, UI, Digit7, Digit1]);
+
+    env.state.meeting_cooldown = 0;
+    place(&mut env, caller, deck(14, 11));
+    step(&mut env, &mut buffers, &[(caller, MoveRight)]);
+    assert!(matches!(env.state.phase, Phase::Vote { .. }));
+    assert_eq!(
+        manifest_row(&env, caller),
+        [MutinyObs::crew(caller_color), UI, MeetingButtonOff]
+    );
+    assert_eq!(manifest_row(&env, crew[1])[2], MeetingButton);
+
+    env.erase_members();
+    env.die(turncoat);
+    env.paint_members();
+    assert_eq!(
+        manifest_row(&env, turncoat),
+        [MutinyObs::corpse(turncoat_color), UiRoleTraitor, UI]
+    );
+}
+
+/// The manifest is drawn over hull, on the bird's-eye view alone: on the map
+/// its cells and the ring around them are wall, which no agent sees past,
+/// whichever ships the config deals.
+#[test]
+fn the_manifest_is_on_no_map_an_agent_sees() {
+    let maps = [
+        MutinyMap::Random,
+        MutinyMap::Frigate,
+        MutinyMap::Hauler,
+        MutinyMap::Station,
+    ];
+    for map in maps {
+        let (mut env, _) = start(MutinyConfig {
+            map,
+            num_agents: MAX_CREW,
+            ..Default::default()
+        });
+        env.erase_members();
+        env.start_vote();
+        let Geometry { pad, inner, .. } = env.geometry;
+
+        for x in -1..=MANIFEST_WIDTH {
+            for row in -1..=MANIFEST_HEIGHT {
+                let cell = env.geometry.manifest_cell(x, row);
+                assert!((0..inner.x).contains(&cell.x), "{map:?} {x},{row}");
+                assert!((0..inner.y).contains(&cell.y), "{map:?} {x},{row}");
+                assert_eq!(env.state.map[(cell + pad).idx()], TileWall);
+                assert_eq!(env.state.base_map[(cell + pad).idx()], TileWall);
+            }
+        }
+        // a full crew fills the board's last row
+        assert_eq!(manifest_row(&env, MAX_CREW - 1)[2], MeetingButton);
+    }
+}
+
 /// Whole games of legal random play on every ship, checking after each step
 /// that the map, the members and the chore count still agree, and that the
 /// dead are off the map and shown nothing.

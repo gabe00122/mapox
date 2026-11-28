@@ -64,6 +64,13 @@
 //! loyal crew member outside a vote, an arrow pointing the way to the button
 //! its chore wants next, however far off, to the nearest eighth of a turn.
 //! At the right, while a vote is on, are the steps it has left.
+//!
+//! Beside the vote room the bird's-eye view shows the manifest, a board that
+//! is on no map an agent sees: the button presses the crew still owe, and
+//! under them everyone aboard in order of agent id, down one column and then
+//! the next. Each is drawn as it looks, or as its corpse once dead, with the
+//! traitor's mark beside it if it is one, and then the meeting button: on
+//! while it has a vote left to call, and off once it has called them all.
 
 mod maps;
 
@@ -424,6 +431,16 @@ const VOTE_FLOOR: std::ops::RangeInclusive<i32> = 4..=7;
 /// behind it.
 const VOTE_BOARDS: [i32; 6] = [1, 2, 3, 8, 9, 10];
 
+/// Size of the manifest, the board the bird's-eye view shows left of the vote
+/// room: the presses the crew still owe along its top, a blank row, then
+/// [`MANIFEST_ROWS`] rows of agents in each of two columns.
+const MANIFEST_WIDTH: i32 = 7;
+const MANIFEST_HEIGHT: i32 = 2 + MANIFEST_ROWS;
+const MANIFEST_ROWS: i32 = MAX_CREW.div_ceil(2) as i32;
+/// Cells from one column of agents to the next: the agent, its role, its
+/// meeting button, and a gap.
+const MANIFEST_COLUMN: i32 = 4;
+
 /// Where things are on the padded grid: the ship above, the vote room below.
 #[derive(Debug, Clone, Copy)]
 struct Geometry {
@@ -500,6 +517,15 @@ impl Geometry {
     /// vote: the cell behind its count.
     fn caller_mark(&self, button: Position) -> Position {
         button + self.behind(button) * 2
+    }
+
+    /// The cell of the bird's-eye view, which leaves off the padding, at
+    /// column `x` of row `row` of the manifest, rows counted from its top.
+    /// The manifest backs onto the vote room's left wall, its top row level
+    /// with the top of the vote room's boards.
+    fn manifest_cell(&self, x: i32, row: i32) -> Position {
+        let vote_room = self.vote_origin - self.pad;
+        vote_room + Position::new(x - MANIFEST_WIDTH, VOTE_HEIGHT - 2 - row)
     }
 
     /// The `index`th cell of the vote room's floor, filling it row by row.
@@ -1372,6 +1398,49 @@ impl Mutiny {
         }
     }
 
+    /// Draws the manifest onto the bird's-eye view. It goes on `tilemap` and
+    /// never on the map, where those cells stay hull, so no agent sees it.
+    fn draw_manifest(&self, tilemap: &mut Array2<VocabId>) {
+        let state = &self.state;
+        let cell = |x: i32, row: i32| self.geometry.manifest_cell(x, row).idx();
+        for x in 0..MANIFEST_WIDTH {
+            for row in 0..MANIFEST_HEIGHT {
+                tilemap[cell(x, row)] = MutinyObs::UI.into();
+            }
+        }
+
+        let [left, top] = cell(0, 0);
+        tilemap[[left, top]] = MutinyObs::UiChores.into();
+        write_number(
+            tilemap.slice_mut(s![left + 1..left + 4, top]),
+            state.chores_left,
+            &DIGIT_TILES,
+        );
+
+        for (id, member) in state.members.iter().enumerate() {
+            let x = id as i32 / MANIFEST_ROWS * MANIFEST_COLUMN;
+            let row = 2 + id as i32 % MANIFEST_ROWS;
+            tilemap[cell(x, row)] = if member.alive() {
+                MutinyObs::crew(member.color)
+            } else {
+                MutinyObs::corpse(member.color)
+            }
+            .into();
+            if member.role == Role::Traitor {
+                tilemap[cell(x + 1, row)] = MutinyObs::UiRoleTraitor.into();
+            }
+            // the dead have no vote left to call, used or not
+            if member.alive() {
+                tilemap[cell(x + 2, row)] = if member.meetings_left > 0 {
+                    MutinyObs::MeetingButton
+                } else {
+                    MutinyObs::MeetingButtonOff
+                }
+                .into();
+            }
+        }
+    }
+
     fn encode_observations(&self, timestep: &mut TimeStepMut) {
         let fov_height = self.config.view_height as usize;
         for id in 0..self.config.num_agents {
@@ -1506,8 +1575,9 @@ impl Environment for Mutiny {
         }
     }
 
-    /// The bird's-eye view shows what no one aboard sees whole: the map, and
-    /// who is on every hiding tile. The dead are off it, at [`OFF_MAP`].
+    /// The bird's-eye view shows what no one aboard sees whole: the map, who
+    /// is on every hiding tile, and the manifest. The dead are off it, at
+    /// [`OFF_MAP`].
     fn render_state_into(&self, grid_render_state: &mut GridRenderState) {
         let Geometry { pad, inner, .. } = self.geometry;
         let dim = (inner.x as usize, inner.y as usize);
@@ -1520,6 +1590,7 @@ impl Environment for Mutiny {
             pad.y as usize..(pad.y + inner.y) as usize,
         ]);
         tilemap.zip_mut_with(&interior, |dst, &tile| *dst = tile.into());
+        self.draw_manifest(tilemap);
 
         grid_render_state.agent_positions.clear();
         for member in &self.state.members {
