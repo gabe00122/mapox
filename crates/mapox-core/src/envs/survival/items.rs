@@ -143,6 +143,20 @@ impl Inventory {
     }
 }
 
+// where the items of a dead survivor land, nearest first: its own cell, then
+// the sides, then the corners
+const SPILL_OFFSETS: [(i32, i32); 9] = [
+    (0, 0),
+    (0, 1),
+    (1, 0),
+    (0, -1),
+    (-1, 0),
+    (1, 1),
+    (1, -1),
+    (-1, -1),
+    (-1, 1),
+];
+
 pub(super) enum UsePlan {
     Eat(i32),
     PlaceCampfire(Position),
@@ -178,6 +192,28 @@ impl SurvivalState {
             .query_one_mut::<(&Position, &Direction, &Inventory)>(id)
             .ok()?;
         Some((position + direction.to_pos(), inventory))
+    }
+
+    /// Empties the inventory of `id` onto the ground on and around its cell,
+    /// the hand first and each item on the nearest cell an item can be put
+    /// down on. Items left over once those cells run out are lost.
+    pub(super) fn spill_inventory(&mut self, id: Entity) {
+        let Ok((&position, inventory)) =
+            self.world.query_one_mut::<(&Position, &mut Inventory)>(id)
+        else {
+            return;
+        };
+        let inventory = std::mem::take(inventory);
+
+        let mut cells = SPILL_OFFSETS
+            .iter()
+            .map(|&(x, y)| position + Position::new(x, y));
+        for item in inventory.slots.into_iter().flatten() {
+            let Some(at) = cells.find(|&at| !self.is_blocked(at, Slot::Lower)) else {
+                break;
+            };
+            self.spawn_prototype(Prototype::Item(item), at);
+        }
     }
 
     pub(super) fn plan_refine(&mut self, id: Entity) -> Option<ItemType> {
@@ -411,7 +447,87 @@ impl Survival {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::envs::survival::config::SurvivalConfig;
+    use crate::envs::survival::{config::SurvivalConfig, needs::Health};
+
+    const FULL: [Option<ItemType>; INVENTORY_SLOTS] = [
+        Some(ItemType::StoneAxe),
+        Some(ItemType::Rock),
+        Some(ItemType::Stick),
+        Some(ItemType::Wood),
+        Some(ItemType::Berry),
+    ];
+
+    /// A survivor at `position` with a full inventory and no health left.
+    fn dying_survivor(env: &mut Survival, position: Position) -> Entity {
+        let id = env
+            .state
+            .spawn_prototype(Prototype::Survivor { agent_index: 0 }, position);
+        let (inventory, health) = env
+            .state
+            .world
+            .query_one_mut::<(&mut Inventory, &mut Health)>(id)
+            .unwrap();
+        inventory.slots = FULL;
+        health.amount = 0;
+        id
+    }
+
+    /// The item lying on the ground at `position`, if any.
+    fn item_at(env: &mut Survival, position: Position) -> Option<ItemType> {
+        let id = env.state.spatial_index[position.idx()][0]?;
+        env.state.world.query_one_mut::<&ItemType>(id).ok().copied()
+    }
+
+    #[test]
+    fn dying_spills_the_inventory_around_the_body() {
+        let mut env = Survival::new(&SurvivalConfig::default(), 512);
+        let position = Position::new(5, 5);
+        let id = dying_survivor(&mut env, position);
+
+        env.tick_death();
+
+        assert!(!env.state.world.contains(id));
+        assert_eq!(env.state.spatial_index[position.idx()][1], None);
+        // the hand lands where the survivor stood, the rest on its sides
+        for (&(x, y), item) in SPILL_OFFSETS.iter().zip(FULL) {
+            assert_eq!(item_at(&mut env, position + Position::new(x, y)), item);
+        }
+        assert_eq!(
+            env.state.world.query_mut::<&ItemType>().into_iter().count(),
+            5
+        );
+    }
+
+    #[test]
+    fn spilled_items_with_nowhere_to_land_are_lost() {
+        let mut env = Survival::new(&SurvivalConfig::default(), 512);
+        let position = Position::new(5, 5);
+        // standing in a fire, with a rock already lying on one side and
+        // walls everywhere else but two corners
+        env.state.spawn_prototype(Prototype::Fire, position);
+        let taken = position + Position::new(1, 0);
+        env.state
+            .spawn_prototype(Prototype::Item(ItemType::IronOre), taken);
+        let open = [Position::new(1, 1), Position::new(-1, -1)].map(|offset| position + offset);
+        for &(x, y) in &SPILL_OFFSETS[1..] {
+            let at = position + Position::new(x, y);
+            if at != taken && !open.contains(&at) {
+                env.state.tiles[at.idx()] = SurvivalObs::TileWall;
+            }
+        }
+        dying_survivor(&mut env, position);
+
+        env.tick_death();
+
+        assert_eq!(item_at(&mut env, open[0]), FULL[0]);
+        assert_eq!(item_at(&mut env, open[1]), FULL[1]);
+        assert_eq!(item_at(&mut env, taken), Some(ItemType::IronOre));
+        assert_eq!(item_at(&mut env, position), None);
+        assert_eq!(
+            env.state.world.query_mut::<&ItemType>().into_iter().count(),
+            3
+        );
+    }
 
     #[test]
     fn swapping_preserves_a_packed_inventory() {

@@ -92,6 +92,7 @@ impl Survival {
         }
 
         for id in dead {
+            self.state.spill_inventory(id);
             self.state.despawn(id);
         }
     }
