@@ -19,6 +19,7 @@ use crate::envs::{
 pub(super) enum Prototype {
     Survivor { agent_index: usize },
     Fire,
+    Furnace,
     BerryBush,
     ThornBush,
     TallGrass,
@@ -67,6 +68,24 @@ impl SurvivalState {
                     burn_rate: 2,
                 },
                 DamageToAbove { amount: 25 },
+            )),
+            // built cold: it smelts nothing until someone puts fuel in it
+            Prototype::Furnace => self.spawn((
+                position,
+                Slot::Both,
+                SurvivalObs::TileFurnaceOut,
+                RefineType::Smelt,
+                Active { is_active: false },
+                ActiveObs {
+                    enabled: SurvivalObs::TileFurnace,
+                    disabled: SurvivalObs::TileFurnaceOut,
+                },
+                LightEmitter { radius: 3 },
+                Fueled {
+                    fuel: 0,
+                    max_fuel: 500,
+                    burn_rate: 2,
+                },
             )),
             Prototype::BerryBush => self.spawn((
                 position,

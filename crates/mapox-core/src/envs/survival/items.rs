@@ -23,9 +23,11 @@ pub(super) enum ItemType {
     Wood,
     CutGrass,
     IronOre,
+    IronBar,
     StoneAxe,
     StonePickaxe,
     CampfireKit,
+    FurnaceKit,
     Berry,
     CookedBerry,
     Apple,
@@ -64,6 +66,7 @@ const RECIPES: &[(ItemType, ItemType, ItemType)] = &[
     (ItemType::Rock, ItemType::Stick, ItemType::StoneAxe),
     (ItemType::Wood, ItemType::CutGrass, ItemType::CampfireKit),
     (ItemType::StoneAxe, ItemType::Rock, ItemType::StonePickaxe),
+    (ItemType::Rock, ItemType::Rock, ItemType::FurnaceKit),
 ];
 
 impl ItemType {
@@ -74,9 +77,11 @@ impl ItemType {
             ItemType::Wood => SurvivalObs::ItemWood,
             ItemType::CutGrass => SurvivalObs::ItemCutGrass,
             ItemType::IronOre => SurvivalObs::ItemIronOre,
+            ItemType::IronBar => SurvivalObs::ItemIronBar,
             ItemType::StoneAxe => SurvivalObs::ItemStoneAxe,
             ItemType::StonePickaxe => SurvivalObs::ItemStonePickaxe,
             ItemType::CampfireKit => SurvivalObs::ItemCampfireKit,
+            ItemType::FurnaceKit => SurvivalObs::ItemFurnaceKit,
             ItemType::Berry => SurvivalObs::ItemBerry,
             ItemType::CookedBerry => SurvivalObs::ItemCookedBerry,
             ItemType::Apple => SurvivalObs::ItemApple,
@@ -159,7 +164,7 @@ const SPILL_OFFSETS: [(i32, i32); 9] = [
 
 pub(super) enum UsePlan {
     Eat(i32),
-    PlaceCampfire(Position),
+    Place(Prototype, Position),
     Chop {
         target: Entity,
         at: Position,
@@ -244,7 +249,10 @@ impl SurvivalState {
 
         match item {
             ItemType::CampfireKit => (!self.is_blocked(target_pos, Slot::Lower))
-                .then_some(UsePlan::PlaceCampfire(target_pos)),
+                .then_some(UsePlan::Place(Prototype::Fire, target_pos)),
+            // a furnace fills its cell, so it cannot go down on top of anyone
+            ItemType::FurnaceKit => (!self.is_blocked(target_pos, Slot::Both))
+                .then_some(UsePlan::Place(Prototype::Furnace, target_pos)),
             ItemType::StoneAxe => {
                 // the lower slot also holds Slot::Both entities like trees
                 let target = self.spatial_index[target_pos.idx()][0]?;
@@ -350,11 +358,11 @@ impl Survival {
                     inventory.pop();
                 }
             }
-            UsePlan::PlaceCampfire(at) => {
+            UsePlan::Place(prototype, at) => {
                 if let Ok(inventory) = self.state.world.query_one_mut::<&mut Inventory>(id) {
                     inventory.pop();
                 }
-                self.state.spawn_prototype(Prototype::Fire, at);
+                self.state.spawn_prototype(prototype, at);
             }
             UsePlan::Chop { target, at, drop } => {
                 self.state.despawn(target);
@@ -447,7 +455,7 @@ impl Survival {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::envs::survival::{config::SurvivalConfig, needs::Health};
+    use crate::envs::survival::{config::SurvivalConfig, fire::DamageToAbove, needs::Health};
 
     const FULL: [Option<ItemType>; INVENTORY_SLOTS] = [
         Some(ItemType::StoneAxe),
@@ -529,6 +537,31 @@ mod tests {
         );
     }
 
+    /// A survivor at `position` in an empty world, and the tile it faces.
+    fn lone_survivor(env: &mut Survival, position: Position) -> (Entity, Position) {
+        let id = env
+            .state
+            .spawn_prototype(Prototype::Survivor { agent_index: 0 }, position);
+        let direction = *env.state.world.query_one_mut::<&Direction>(id).unwrap();
+        (id, position + direction.to_pos())
+    }
+
+    fn set_items(env: &mut Survival, id: Entity, items: &[ItemType]) {
+        let inventory = env.state.world.query_one_mut::<&mut Inventory>(id).unwrap();
+        *inventory = Inventory::default();
+        for &item in items {
+            inventory.push(item);
+        }
+    }
+
+    fn hand(env: &mut Survival, id: Entity) -> Option<ItemType> {
+        env.state
+            .world
+            .query_one_mut::<&Inventory>(id)
+            .unwrap()
+            .hand()
+    }
+
     #[test]
     fn swapping_preserves_a_packed_inventory() {
         let mut env = Survival::new(&SurvivalConfig::default(), 512);
@@ -570,13 +603,8 @@ mod tests {
     #[test]
     fn refining_replaces_the_ingredient_even_when_inventory_is_full() {
         let mut env = Survival::new(&SurvivalConfig::default(), 512);
-        let position = Position::new(5, 5);
-        let id = env
-            .state
-            .spawn_prototype(Prototype::Survivor { agent_index: 0 }, position);
-        let direction = *env.state.world.query_one_mut::<&Direction>(id).unwrap();
-        env.state
-            .spawn_prototype(Prototype::Fire, position + direction.to_pos());
+        let (id, front) = lone_survivor(&mut env, Position::new(5, 5));
+        env.state.spawn_prototype(Prototype::Fire, front);
 
         for occupied in 1..=INVENTORY_SLOTS {
             let mut slots = [None; INVENTORY_SLOTS];
@@ -612,5 +640,92 @@ mod tests {
                 slots
             );
         }
+    }
+
+    #[test]
+    fn a_furnace_is_built_cold_from_two_rocks_and_smelts_once_fuelled() {
+        let mut env = Survival::new(&SurvivalConfig::default(), 512);
+        let (id, front) = lone_survivor(&mut env, Position::new(5, 5));
+
+        set_items(&mut env, id, &[ItemType::Rock, ItemType::Rock]);
+        env.item_craft(id);
+        assert_eq!(
+            env.state
+                .world
+                .query_one_mut::<&Inventory>(id)
+                .unwrap()
+                .slots,
+            [Some(ItemType::FurnaceKit), None, None, None, None]
+        );
+
+        env.item_use(id);
+        assert_eq!(hand(&mut env, id), None);
+        let furnace = env.state.spatial_index[front.idx()][0].expect("a furnace in front");
+        let obs = |env: &mut Survival| {
+            *env.state
+                .world
+                .query_one_mut::<&SurvivalObs>(furnace)
+                .unwrap()
+        };
+        assert_eq!(obs(&mut env), SurvivalObs::TileFurnaceOut);
+
+        // cold, it smelts nothing
+        set_items(&mut env, id, &[ItemType::IronOre]);
+        assert!(env.state.plan_refine(id).is_none());
+        env.item_refine(id);
+        assert_eq!(hand(&mut env, id), Some(ItemType::IronOre));
+
+        // fuel goes into it rather than onto the ground, and lights it
+        set_items(&mut env, id, &[ItemType::Stick]);
+        env.item_put(id);
+        assert_eq!(hand(&mut env, id), None);
+        env.tick_active_obs();
+        assert_eq!(obs(&mut env), SurvivalObs::TileFurnace);
+
+        set_items(&mut env, id, &[ItemType::IronOre]);
+        env.item_refine(id);
+        assert_eq!(hand(&mut env, id), Some(ItemType::IronBar));
+
+        // it is not a fire: food does not cook in it
+        set_items(&mut env, id, &[ItemType::Berry]);
+        assert!(env.state.plan_refine(id).is_none());
+
+        // and it goes cold again once the stick has burnt through
+        for _ in 0..25 {
+            env.tick_fueled();
+        }
+        env.tick_active_obs();
+        assert_eq!(obs(&mut env), SurvivalObs::TileFurnaceOut);
+        set_items(&mut env, id, &[ItemType::IronOre]);
+        assert!(env.state.plan_refine(id).is_none());
+    }
+
+    #[test]
+    fn a_fire_does_not_smelt() {
+        let mut env = Survival::new(&SurvivalConfig::default(), 512);
+        let (id, front) = lone_survivor(&mut env, Position::new(5, 5));
+        env.state.spawn_prototype(Prototype::Fire, front);
+
+        set_items(&mut env, id, &[ItemType::IronOre]);
+        assert!(env.state.plan_refine(id).is_none());
+    }
+
+    #[test]
+    fn a_furnace_blocks_movement_and_does_not_burn() {
+        let mut env = Survival::new(&SurvivalConfig::default(), 512);
+        let (id, front) = lone_survivor(&mut env, Position::new(5, 5));
+        let furnace = env.state.spawn_prototype(Prototype::Furnace, front);
+
+        assert!(env.state.is_blocked(front, Slot::Upper));
+        assert!(!env.state.world.satisfies::<&DamageToAbove>(furnace));
+
+        // nor can one be set down where someone is standing, or on another
+        set_items(&mut env, id, &[ItemType::FurnaceKit]);
+        assert!(env.state.plan_use(id).is_none());
+        env.state.despawn(furnace);
+        assert!(env.state.plan_use(id).is_some());
+        env.state
+            .spawn_prototype(Prototype::Survivor { agent_index: 1 }, front);
+        assert!(env.state.plan_use(id).is_none());
     }
 }

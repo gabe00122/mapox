@@ -3,6 +3,7 @@ use crate::envs::survival::ItemType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RefineType {
     Cook = 0,
+    Smelt = 1,
 }
 
 impl RefineType {
@@ -16,4 +17,5 @@ impl RefineType {
 
 pub(super) const REFINE_RECIPES: &[&[(ItemType, ItemType)]] = &[
     &[(ItemType::Berry, ItemType::CookedBerry)], // cooking
+    &[(ItemType::IronOre, ItemType::IronBar)],   // smelting
 ];

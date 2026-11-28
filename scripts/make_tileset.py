@@ -1201,6 +1201,64 @@ CAMPFIRE_KIT = check(
     "campfire kit",
 )
 
+# A squat stone furnace. Lit and cold share the art: the palette either fills
+# the mouth with flame or leaves it charred over a bed of ash.
+FURNACE = check(
+    [
+        "............",
+        "....OOOO....",
+        "..OOLLsSOO..",
+        ".OLLssssssO.",
+        ".OLssssssSO.",
+        ".OssOOOOsSO.",
+        ".OsOyYYyOSO.",
+        ".OsOYWWYOSO.",
+        ".OsOYWWYOSO.",
+        ".OSOrrrrOSO.",
+        ".OOOOOOOOOO.",
+        "............",
+    ],
+    "furnace",
+)
+
+# The furnace before it is built: a short stack of cut stone.
+FURNACE_KIT = check(
+    [
+        "............",
+        "............",
+        "............",
+        "....OOOOO...",
+        "....OLLsO...",
+        "....OssSO...",
+        "..OOOOOOOOO.",
+        "..OLLsOLLsO.",
+        "..OssSOssSO.",
+        "..OOOOOOOOO.",
+        "............",
+        "............",
+    ],
+    "furnace kit",
+)
+
+# An ingot seen from above its front edge: a bright top face over a dark side.
+IRON_BAR = check(
+    [
+        "............",
+        "............",
+        "............",
+        "...OOOOOO...",
+        "..OLLLLLLO..",
+        "..OLssssSO..",
+        ".OOOOOOOOOO.",
+        ".OssssssSSO.",
+        ".OsSSSSSSSO.",
+        ".OOOOOOOOOO.",
+        "............",
+        "............",
+    ],
+    "iron bar",
+)
+
 # A swirl of light around a dark core.
 PORTAL_ART = check(
     [
@@ -1875,6 +1933,27 @@ def build_sheet() -> list[list[Sprite]]:
         stamp(floor(), STONE_PICKAXE, {**STONE_PALETTE, "w": WOOD, "l": WOOD_LIGHT}),
         iron_ore(),
     ]
+    # Survival's third row, after mutiny's so no earlier slot moves.
+    smelting_row = [
+        stamp(
+            floor(),
+            FURNACE,
+            {
+                **STONE_PALETTE,
+                "y": FLAME_DEEP,
+                "Y": FLAME,
+                "W": FLAME_CORE,
+                "r": EMBER,
+            },
+        ),
+        stamp(
+            floor(),
+            FURNACE,
+            {**STONE_PALETTE, "y": CHAR, "Y": CHAR, "W": CHAR, "r": ASH},
+        ),
+        stamp(floor(), FURNACE_KIT, STONE_PALETTE),
+        stamp(floor(), IRON_BAR, {**IRON_PALETTE, "O": OUTLINE}),
+    ]
 
     return [
         terrain,
@@ -1886,6 +1965,7 @@ def build_sheet() -> list[list[Sprite]]:
         survival_row,
         plants_row,
         *mutiny_rows(),
+        smelting_row,
     ]
 
 

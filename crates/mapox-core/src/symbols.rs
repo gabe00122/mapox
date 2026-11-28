@@ -81,6 +81,11 @@ pub const TILE_CUT_GRASS: &str = "tile/cut_grass";
 pub const TILE_FIRE: &str = "tile/fire";
 /// A [`TILE_FIRE`] that has burnt through its fuel.
 pub const TILE_FIRE_OUT: &str = "tile/fire_out";
+/// A lit furnace, which smelts an [`ITEM_IRON_ORE`] into an [`ITEM_IRON_BAR`].
+/// Unlike a [`TILE_FIRE`] it is walked around, not through.
+pub const TILE_FURNACE: &str = "tile/furnace";
+/// A [`TILE_FURNACE`] with no fuel in it, which is how one is built.
+pub const TILE_FURNACE_OUT: &str = "tile/furnace_out";
 /// Where survivors come into the world, and come back to after dying.
 pub const TILE_PORTAL: &str = "tile/portal";
 
@@ -146,11 +151,15 @@ pub const ITEM_WOOD: &str = "item/wood";
 /// A bundle of cut grass.
 pub const ITEM_CUT_GRASS: &str = "item/cut_grass";
 pub const ITEM_IRON_ORE: &str = "item/iron_ore";
+/// An [`ITEM_IRON_ORE`] smelted in a [`TILE_FURNACE`].
+pub const ITEM_IRON_BAR: &str = "item/iron_bar";
 pub const ITEM_STONE_AXE: &str = "item/stone_axe";
 /// Digs out a [`TILE_DESTRUCTIBLE_WALL`] or a [`TILE_IRON_ORE`].
 pub const ITEM_STONE_PICKAXE: &str = "item/stone_pickaxe";
 /// An unlit campfire, carried; using it sets down a [`TILE_FIRE`].
 pub const ITEM_CAMPFIRE_KIT: &str = "item/campfire_kit";
+/// An unbuilt furnace, carried; using it sets down a [`TILE_FURNACE_OUT`].
+pub const ITEM_FURNACE_KIT: &str = "item/furnace_kit";
 pub const ITEM_BERRY: &str = "item/berry";
 pub const ITEM_COOKED_BERRY: &str = "item/cooked_berry";
 pub const ITEM_APPLE: &str = "item/apple";

@@ -17,8 +17,8 @@ use crate::{symbols, vocab::Vocabulary};
 
 /// Symbol -> (col, row) on the sheet `scripts/make_tileset.py` draws. Row 0
 /// is terrain, row 1 items and characters, rows 2 and 3 the soldiers, row 4
-/// the UI digits and stat labels, row 5 pac-man, rows 6 and 7 survival, and
-/// rows 8 to 12 mutiny.
+/// the UI digits and stat labels, row 5 pac-man, rows 6 and 7 survival,
+/// rows 8 to 12 mutiny, and row 13 survival again.
 const TILE_ART: &[(&str, u32, u32)] = &[
     (symbols::TILE_UI, 0, 0),
     (symbols::TILE_MASK, 1, 0),
@@ -97,6 +97,10 @@ const TILE_ART: &[(&str, u32, u32)] = &[
     (symbols::ITEM_STONE_PICKAXE, 10, 7),
     (symbols::TILE_IRON_ORE, 11, 7),
     (symbols::ITEM_IRON_ORE, 11, 1),
+    (symbols::TILE_FURNACE, 0, 13),
+    (symbols::TILE_FURNACE_OUT, 1, 13),
+    (symbols::ITEM_FURNACE_KIT, 2, 13),
+    (symbols::ITEM_IRON_BAR, 3, 13),
     // Mutiny: a row of the crew by color, then their corpses, then their
     // vote buttons, with the fittings in the columns left over; then the
     // band's labels, and a row of its arrows.
