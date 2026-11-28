@@ -32,6 +32,27 @@ pub struct LayerConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct FeedForwardConfig {
     pub size: usize,
+    /// `GLUBlock` when set, the plain `FFBlock` otherwise.
+    #[serde(default = "default_glu")]
+    pub glu: bool,
+    /// Exports from before jaxrl made this a setting have no key; the block
+    /// was gelu then.
+    #[serde(default)]
+    pub activation: Activation,
+}
+
+/// jaxrl's `parse_activation_fn` names. An activation this crate does not
+/// implement fails the parse, rather than loading as something else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Activation {
+    Relu,
+    /// Squared relu.
+    Relu2,
+    #[default]
+    Gelu,
+    Silu,
+    Mish,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,5 +88,9 @@ fn default_rope_max_wavelength() -> f64 {
 }
 
 fn default_task_embedding() -> bool {
+    true
+}
+
+fn default_glu() -> bool {
     true
 }

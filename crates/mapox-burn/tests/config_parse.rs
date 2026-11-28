@@ -1,4 +1,4 @@
-use mapox_burn::config::ModelConfig;
+use mapox_burn::config::{Activation, ModelConfig};
 
 /// A full jaxrl config dump: the model reads four keys out of it and ignores
 /// the rest, including the whole critic.
@@ -28,6 +28,9 @@ fn reads_the_dimensions_out_of_a_full_config() {
     assert_eq!(parsed.num_layers, 2);
     assert_eq!(parsed.hidden_features, 128);
     assert_eq!(parsed.layer.feed_forward.size, 256);
+    // no activation key: an export from when the block was always gelu
+    assert!(parsed.layer.feed_forward.glu);
+    assert_eq!(parsed.layer.feed_forward.activation, Activation::Gelu);
     let attention = parsed.layer.history.expect("history is attention");
     assert_eq!(attention.num_heads, 4);
     assert_eq!(attention.head_dim, 32);
@@ -44,4 +47,39 @@ fn history_is_optional() {
     );
     let parsed: ModelConfig = serde_json::from_str(&json).unwrap();
     assert!(parsed.layer.history.is_none());
+}
+
+/// What jaxrl writes for a run on the plain feed forward.
+#[test]
+fn reads_the_plain_feed_forward_and_its_activation() {
+    let json = FULL.replace(
+        r#"{"size": 256, "glu": true}"#,
+        r#"{"size": 768, "glu": false, "activation": "relu2"}"#,
+    );
+    let parsed: ModelConfig = serde_json::from_str(&json).unwrap();
+    assert!(!parsed.layer.feed_forward.glu);
+    assert_eq!(parsed.layer.feed_forward.activation, Activation::Relu2);
+}
+
+/// The gate defaults on, as it does in jaxrl's `FeedForwardConfig`.
+#[test]
+fn the_feed_forward_is_gated_unless_it_says_otherwise() {
+    let json = FULL.replace(
+        r#"{"size": 256, "glu": true}"#,
+        r#"{"size": 256, "activation": "silu"}"#,
+    );
+    let parsed: ModelConfig = serde_json::from_str(&json).unwrap();
+    assert!(parsed.layer.feed_forward.glu);
+    assert_eq!(parsed.layer.feed_forward.activation, Activation::Silu);
+}
+
+/// Running some other function in its place would only look like it works.
+#[test]
+fn an_activation_this_crate_lacks_is_rejected() {
+    let json = FULL.replace(
+        r#"{"size": 256, "glu": true}"#,
+        r#"{"size": 256, "glu": false, "activation": "swish"}"#,
+    );
+    let error = serde_json::from_str::<ModelConfig>(&json).unwrap_err();
+    assert!(error.to_string().contains("swish"), "{error}");
 }

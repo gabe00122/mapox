@@ -331,14 +331,20 @@ fn build_model<B: Backend>(
             }
         };
 
-        let ff_size = config.layer.feed_forward.size;
+        let feed_forward = &config.layer.feed_forward;
+        let ff_size = feed_forward.size;
         layers.push(TransformerLayer {
             history,
             ffn_norm: store.norm(&format!("{name}.ffn_norm"), hidden)?,
             ffn: FeedForward {
                 up_proj: store.kernel(&format!("{name}.ffn.up_proj"), hidden, ff_size)?,
-                up_gate: store.kernel(&format!("{name}.ffn.up_gate"), hidden, ff_size)?,
+                // the plain `FFBlock` has no gate to load
+                up_gate: feed_forward
+                    .glu
+                    .then(|| store.kernel(&format!("{name}.ffn.up_gate"), hidden, ff_size))
+                    .transpose()?,
                 down_proj: store.kernel(&format!("{name}.ffn.down_proj"), ff_size, hidden)?,
+                activation: feed_forward.activation,
             },
         });
     }

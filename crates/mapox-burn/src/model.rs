@@ -8,8 +8,8 @@
 //!
 //! Parity notes, mirrored from the jax modules:
 //! - `gelu` is the tanh approximation (`jax.nn.gelu(approximate=True)`),
-//!   which burn calls `gelu_approximate`; used between cnn layers and in feed
-//!   forward.
+//!   which burn calls `gelu_approximate`; used between cnn layers, and in the
+//!   feed forward when that is its configured activation.
 //! - flax `RMSNorm` defaults to `epsilon = 1e-6`.
 //! - the embedder scales lookups by `sqrt(hidden)` and its table doubles as
 //!   the action head (`decode` is a matmul with the transpose). the obs
@@ -23,12 +23,14 @@
 //! - grouped-query attention groups *consecutive* query heads per kv head,
 //!   matching `jax.nn.dot_product_attention`'s `(B, T, K, G, H)` reshape.
 
-use burn::tensor::activation::{gelu_approximate, log_softmax};
+use burn::tensor::activation::{gelu_approximate, log_softmax, mish, relu, silu};
 use burn::tensor::backend::Backend;
 use burn::tensor::module::attention;
 use burn::tensor::ops::AttentionModuleOptions;
 use burn::tensor::{Bool, Int, Tensor, TensorData};
 use ndarray::{ArrayView2, ArrayView4};
+
+use crate::config::Activation;
 
 /// flax `RMSNorm`'s default epsilon.
 const NORM_EPS: f64 = 1e-6;
@@ -64,18 +66,39 @@ impl<B: Backend> RmsNorm<B> {
     }
 }
 
-/// `GLUBlock`: `down(gelu(up(x)) * up_gate(x))`, all three kernels `[in, out]`
-/// and bias-free.
+impl Activation {
+    /// The function jaxrl's `parse_activation_fn` returns for this name.
+    pub fn apply<B: Backend, const D: usize>(self, x: Tensor<B, D>) -> Tensor<B, D> {
+        match self {
+            Self::Relu => relu(x),
+            Self::Relu2 => relu(x).powi_scalar(2),
+            Self::Gelu => gelu_approximate(x),
+            Self::Silu => silu(x),
+            Self::Mish => mish(x),
+        }
+    }
+}
+
+/// Both jax feed forwards, told apart by the gate: `GLUBlock` is
+/// `down(act(up(x)) * up_gate(x))` and `FFBlock` is `down(act(up(x)))`. The
+/// kernels are `[in, out]` and bias-free.
 pub struct FeedForward<B: Backend> {
     pub up_proj: Tensor<B, 2>,
-    pub up_gate: Tensor<B, 2>,
+    /// `GLUBlock` only.
+    pub up_gate: Option<Tensor<B, 2>>,
     pub down_proj: Tensor<B, 2>,
+    pub activation: Activation,
 }
 
 impl<B: Backend> FeedForward<B> {
     pub fn forward(&self, x: Tensor<B, 2>) -> Tensor<B, 2> {
-        let hidden = gelu_approximate(x.clone().matmul(self.up_proj.clone()))
-            * x.matmul(self.up_gate.clone());
+        let hidden = self
+            .activation
+            .apply(x.clone().matmul(self.up_proj.clone()));
+        let hidden = match &self.up_gate {
+            Some(up_gate) => hidden * x.matmul(up_gate.clone()),
+            None => hidden,
+        };
         hidden.matmul(self.down_proj.clone())
     }
 }
