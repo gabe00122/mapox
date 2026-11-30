@@ -13,10 +13,12 @@
 //!   and a number of button presses. The button its chore wants next shows
 //!   lit, to it alone; pressing it lights another button in the same room,
 //!   and so on until the chore is done and the next one starts in another
-//!   room. A pressed button shows as pressed to everyone for a step. Traitors
-//!   have no chores and are shown no lit button, but any chore button a
-//!   traitor walks into shows as pressed all the same, and counts for
-//!   nothing: looking busy is theirs to work out.
+//!   room. A pressed button shows as pressed to everyone for a step, and
+//!   pays every loyal crew member, dead or alive, the same share of the
+//!   chore reward, whoever pressed it. Traitors have no chores and are
+//!   shown no lit button, but any chore button a traitor walks into shows
+//!   as pressed all the same, and counts for nothing: looking busy is
+//!   theirs to work out.
 //! - **The meeting button** calls a vote. A crew member can call only so
 //!   many a game, and no one can for a while after a game starts or a vote
 //!   ends; the button shows off to whoever cannot use it.
@@ -53,9 +55,11 @@
 //! The crew win when the chores are done or when no traitor is left; the
 //! traitors win when they are as many as the loyal crew still alive. A game
 //! has no clock of its own, so waiting wins it for no one. A win pays
-//! everyone on that side, dead or alive, everyone is flagged terminated, and
-//! the next game starts at once; the episode itself runs until `length`, like
-//! every env here, and a game it cuts short pays no one.
+//! everyone on that side, dead or alive, and a crew win pays the crew the
+//! chore shares no press has claimed too, so that every crew win is worth
+//! the same. Everyone is flagged terminated, and the next game starts at
+//! once; the episode itself runs until `length`, like every env here, and a
+//! game it cuts short pays no one.
 //!
 //! The UI band's top row is the agent's role, then for a traitor its fellow
 //! traitors as they look (as corpses once dead), and at the right the count
@@ -144,7 +148,11 @@ pub struct MutinyConfig {
     /// Steps a vote lasts, unless everyone living votes sooner.
     pub vote_steps: u32,
 
-    /// Paid to a loyal crew member for each press of its lit button.
+    /// Paid to every loyal crew member, dead or alive, over a game's chores:
+    /// each press of a lit button pays everyone an even share of it, whoever
+    /// presses, and a crew win pays out the shares still unclaimed, however
+    /// the crew won. Shared, it gives no one a reason to want a crewmate gone
+    /// for its chores; paid out on any win, it favors no way of winning.
     pub chore_reward: f32,
     /// Paid to a traitor for each crew member its attack kills.
     pub kill_reward: f32,
@@ -181,7 +189,7 @@ impl Default for MutinyConfig {
             meetings_per_agent: 1,
             meeting_cooldown: 20,
             vote_steps: 30,
-            chore_reward: 0.05,
+            chore_reward: 0.5,
             kill_reward: 0.25,
             traitor_kicked_reward: 0.25,
             crew_kicked_reward: 0.25,
@@ -1011,12 +1019,11 @@ impl Mutiny {
             }
             member.pressed = Some(target);
             state.chores_left -= 1;
-            timestep.reward[id] += self.config.chore_reward;
-            self.metrics.crew_reward += f64::from(self.config.chore_reward);
             self.metrics.presses += 1.0;
             state.map[target.idx()] = MutinyObs::ChoreButtonPressed;
             state.pressed.push(target);
             self.light_next(id);
+            self.pay(Role::Crew, self.press_reward(), timestep);
         } else if tile == MutinyObs::ChoreButton && member.role == Role::Traitor {
             // a traitor's press is only for show
             state.map[target.idx()] = MutinyObs::ChoreButtonPressed;
@@ -1277,7 +1284,17 @@ impl Mutiny {
         }
     }
 
-    /// Pays both sides for a game that ended in `ending`.
+    /// What each press pays every loyal crew member: an even share of
+    /// [`chore_reward`](MutinyConfig::chore_reward) over all the presses the
+    /// crew owe at the start of a game.
+    fn press_reward(&self) -> f32 {
+        let crew = (self.config.num_agents - self.config.num_traitors) as u32;
+        let presses = crew * self.config.chores_per_agent * self.config.presses_per_chore;
+        self.config.chore_reward / presses.max(1) as f32
+    }
+
+    /// Pays both sides for a game that ended in `ending`; a crew win pays
+    /// the crew the chore shares still unclaimed as well.
     fn pay_out(&mut self, ending: Ending, timestep: &mut TimeStepMut) {
         let (winner, loser) = match ending.winner() {
             Role::Crew => (Role::Crew, Role::Traitor),
@@ -1285,6 +1302,10 @@ impl Mutiny {
         };
         self.pay(winner, self.config.win_reward, timestep);
         self.pay(loser, self.config.loss_reward, timestep);
+        if winner == Role::Crew && self.state.chores_left > 0 {
+            let unclaimed = self.state.chores_left as f32 * self.press_reward();
+            self.pay(Role::Crew, unclaimed, timestep);
+        }
 
         self.metrics.games += 1.0;
         self.metrics.game_steps += f64::from(self.state.game_time);

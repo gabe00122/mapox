@@ -242,8 +242,10 @@ class RustMutinyConfig(BaseModel):
     # steps a vote lasts unless everyone living votes sooner
     vote_steps: int = 30
 
-    # paid to a loyal crew member per chore press, and to a traitor per kill
-    chore_reward: float = 0.05
+    # paid to every loyal crew member over a game's chores: each press pays
+    # everyone an even share, and a crew win (by chores or by vote) pays the
+    # shares still unclaimed; and paid to a traitor per kill
+    chore_reward: float = 0.5
     kill_reward: float = 0.25
     # paid to every loyal crew member when a vote kicks a traitor, and to
     # every traitor when a vote kicks a loyal crew member

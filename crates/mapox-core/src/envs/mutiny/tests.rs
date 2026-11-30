@@ -324,7 +324,8 @@ fn the_band_shows_a_traitor_who_its_fellows_are() {
 }
 
 /// Walking into the lit button presses it: the crew owe one press fewer,
-/// another button in the room lights, and everyone sees the press for a step.
+/// every loyal crew member is paid a share of the chore reward, another
+/// button in the room lights, and everyone sees the press for a step.
 #[test]
 fn walking_into_the_lit_button_does_a_chore() {
     let (mut env, mut buffers) = start(frigate());
@@ -348,8 +349,14 @@ fn walking_into_the_lit_button_does_a_chore() {
     let member = &env.state.members[worker];
     assert_eq!(member.position, from, "a button is not walked onto");
     assert_eq!(env.state.chores_left, 71);
-    assert_eq!(buffers.reward[worker], env.config.chore_reward);
-    assert_eq!(buffers.reward[watcher], 0.0);
+    let share = env.config.chore_reward / 72.0;
+    for id in 0..env.num_agents() {
+        let expected = match env.state.members[id].role {
+            Role::Crew => share,
+            Role::Traitor => 0.0,
+        };
+        assert_eq!(buffers.reward[id], expected, "agent {id}");
+    }
     assert_eq!(member.chores[0].presses_left, 3);
 
     let next = member.lit.unwrap();
@@ -1066,6 +1073,7 @@ fn a_vote_ends_once_everyone_living_has_voted() {
 
 /// The last press of the last chore wins the game for the crew: everyone on
 /// each side is paid, dead or alive, and a new game is dealt at once.
+/// With every press claimed, the win pays no chore shares on top.
 #[test]
 fn the_crew_win_by_finishing_their_chores() {
     let (mut env, mut buffers) = start(frigate());
@@ -1094,15 +1102,18 @@ fn the_crew_win_by_finishing_their_chores() {
             Role::Crew => env.config.win_reward,
             Role::Traitor => env.config.loss_reward,
         };
-        let chore = if id == worker {
-            env.config.chore_reward
-        } else {
-            0.0
+        let chore = match roles[id] {
+            Role::Crew => env.config.chore_reward / 72.0,
+            Role::Traitor => 0.0,
         };
         assert_eq!(buffers.reward[id], side + chore, "agent {id}");
         assert!(buffers.terminated[id]);
     }
-    assert_eq!(buffers.reward[crew[1]], 1.0, "the dead win too");
+    assert_eq!(
+        buffers.reward[crew[1]],
+        1.0 + env.config.chore_reward / 72.0,
+        "the dead win too"
+    );
     assert_eq!(buffers.reward[traitors[0]], -1.0);
 
     // the observation is the next game's first
@@ -1147,17 +1158,70 @@ fn the_crew_win_by_kicking_every_traitor() {
     }
     cast(&mut env, &mut buffers, traitors[0], Ballot::Skip);
     assert!(buffers.terminated.iter().all(|&terminated| terminated));
-    // the kick pays the crew on top of the win, and costs the traitor on
-    // top of the loss
-    assert_eq!(
-        buffers.reward[crew[0]],
-        1.0 + env.config.traitor_kicked_reward
-    );
+    // the kick pays the crew on top of the win, and so does every chore
+    // share, none pressed; and it costs the traitor on top of the loss
+    for &id in &crew {
+        assert_eq!(
+            buffers.reward[id],
+            1.0 + env.config.traitor_kicked_reward + env.config.chore_reward,
+            "agent {id}"
+        );
+    }
     assert_eq!(
         buffers.reward[traitors[0]],
         -1.0 + env.config.ally_kicked_reward
     );
     assert_eq!(env.consume_metrics()["wins_by_vote"], 1.0);
+}
+
+/// Every crew win is worth the same: the presses before a win by vote pay
+/// shares to the whole crew, and the win pays out the rest, so each loyal
+/// crew member earns the whole chore reward either way.
+#[test]
+fn a_crew_win_by_vote_pays_out_the_unclaimed_chores() {
+    let (mut env, mut buffers) = start(MutinyConfig {
+        num_traitors: 1,
+        ..frigate()
+    });
+    let (traitors, crew) = sides(&env);
+    let mut earned = vec![0.0f32; env.num_agents()];
+    let mut tally = |buffers: &TimeStepBuffers| {
+        for (total, reward) in earned.iter_mut().zip(&buffers.reward) {
+            *total += reward;
+        }
+    };
+
+    for &worker in &crew[..2] {
+        for _ in 0..3 {
+            press_lit(&mut env, &mut buffers, worker);
+            tally(&buffers);
+        }
+    }
+    assert_eq!(env.state.chores_left, 84 - 6);
+
+    env.erase_members();
+    env.start_vote();
+    for &id in &crew {
+        cast(&mut env, &mut buffers, id, Ballot::Kick(traitors[0]));
+        tally(&buffers);
+    }
+    cast(&mut env, &mut buffers, traitors[0], Ballot::Skip);
+    tally(&buffers);
+    assert!(buffers.terminated.iter().all(|&terminated| terminated));
+
+    let config = &env.config;
+    for &id in &crew {
+        let expected = config.win_reward + config.traitor_kicked_reward + config.chore_reward;
+        assert!(
+            (earned[id] - expected).abs() < 1e-5,
+            "agent {id}: {}",
+            earned[id]
+        );
+    }
+    assert_eq!(
+        earned[traitors[0]],
+        config.loss_reward + config.ally_kicked_reward
+    );
 }
 
 /// The traitors win once they are as many as the loyal crew left alive.
