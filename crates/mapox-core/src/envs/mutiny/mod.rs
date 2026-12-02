@@ -13,12 +13,10 @@
 //!   and a number of button presses. The button its chore wants next shows
 //!   lit, to it alone; pressing it lights another button in the same room,
 //!   and so on until the chore is done and the next one starts in another
-//!   room. A pressed button shows as pressed to everyone for a step, and
-//!   pays every loyal crew member, dead or alive, the same share of the
-//!   chore reward, whoever pressed it. Traitors have no chores and are
-//!   shown no lit button, but any chore button a traitor walks into shows
-//!   as pressed all the same, and counts for nothing: looking busy is
-//!   theirs to work out.
+//!   room. A pressed button shows as pressed to everyone for a step.
+//!   Traitors have no chores and are shown no lit button, but any chore
+//!   button a traitor walks into shows as pressed all the same, and counts
+//!   for nothing: looking busy is theirs to work out.
 //! - **The meeting button** calls a vote. A crew member can call only so
 //!   many a game, and no one can for a while after a game starts or a vote
 //!   ends; the button shows off to whoever cannot use it.
@@ -43,23 +41,28 @@
 //! corpse, is marked behind its count for as long as the vote lasts.
 //! The vote ends when everyone living has voted or its time runs out.
 //! Whoever has the most votes is kicked, unless that is a tie or no more
-//! than the skips, and dies without leaving a corpse; kicking a traitor
-//! pays the crew, and kicking a loyal crew member pays the traitors. Then
-//! everyone goes back to where they started the game, the corpses are
-//! cleared away, and the attack and meeting cooldowns start over.
-//!
-//! Losing one of its own costs a side: every loyal crew member is docked
-//! for each of them killed, and everyone on the side of whoever is kicked
-//! for that, the one lost and the already dead included.
+//! than the skips, and dies without leaving a corpse. Then everyone goes
+//! back to where they started the game, the corpses are cleared away, and
+//! the attack and meeting cooldowns start over.
 //!
 //! The crew win when the chores are done or when no traitor is left; the
 //! traitors win when they are as many as the loyal crew still alive. A game
-//! has no clock of its own, so waiting wins it for no one. A win pays
-//! everyone on that side, dead or alive, and a crew win pays the crew the
-//! chore shares no press has claimed too, so that every crew win is worth
-//! the same. Everyone is flagged terminated, and the next game starts at
-//! once; the episode itself runs until `length`, like every env here, and a
-//! game it cuts short pays no one.
+//! has no clock of its own, so waiting wins it for no one. Everyone is
+//! flagged terminated, and the next game starts at once; the episode itself
+//! runs until `length`, like every env here.
+//!
+//! The only reward a game is worth is its result, shared by a side: the win
+//! reward to everyone on the side that wins, dead or alive, and the loss
+//! reward to everyone on the other. On the way there an agent is paid for
+//! what it does itself, as potential-based shaping: for pressing a lit
+//! button, for each crew member its attack kills, and when a vote kicks
+//! whoever it voted for, which pays if that was someone on the other side
+//! and costs if it was one of its own. The env keeps count of the shaping
+//! each agent has been paid and takes it all back on the game's last step,
+//! so that over a game an agent's rewards sum to exactly the win reward or
+//! the loss reward, whatever it did, or to nothing if the episode cut the
+//! game short. The shaping changes how soon a way of winning is found, and
+//! not which is worth finding.
 //!
 //! The UI band's top row is the agent's role, then for a traitor its fellow
 //! traitors as they look (as corpses once dead), and at the right the count
@@ -148,30 +151,26 @@ pub struct MutinyConfig {
     /// Steps a vote lasts, unless everyone living votes sooner.
     pub vote_steps: u32,
 
-    /// Paid to every loyal crew member, dead or alive, over a game's chores:
-    /// each press of a lit button pays everyone an even share of it, whoever
-    /// presses, and a crew win pays out the shares still unclaimed, however
-    /// the crew won. Shared, it gives no one a reason to want a crewmate gone
-    /// for its chores; paid out on any win, it favors no way of winning.
+    /// Paid to everyone on the side that wins a game, dead or alive, and
+    /// [`loss_reward`](Self::loss_reward) to everyone on the other. An
+    /// agent's rewards over a game sum to one of the two.
+    pub win_reward: f32,
+    pub loss_reward: f32,
+
+    // The rest are potential-based shaping, paid to the agent that earns
+    // them and taken back from it when the game ends.
+    /// Paid to a crew member over the chores it is dealt: each press of its
+    /// lit button pays it an even share. Chores it inherits from the dead
+    /// pay the same a press, on top.
     pub chore_reward: f32,
     /// Paid to a traitor for each crew member its attack kills.
     pub kill_reward: f32,
-    /// Paid to every loyal crew member, dead or alive, when a vote kicks a
-    /// traitor.
-    pub traitor_kicked_reward: f32,
-    /// Paid to every traitor, dead or alive, when a vote kicks a loyal crew
-    /// member.
-    pub crew_kicked_reward: f32,
-    /// Paid to every loyal crew member, dead or alive and the victim
-    /// included, for each of them an attack kills: a penalty, so negative.
-    pub ally_killed_reward: f32,
-    /// Paid to everyone on the side of whoever a vote kicks, dead or alive
-    /// and the kicked included: a penalty, so negative.
+    /// Paid to everyone who voted for whoever a vote kicks, if that was
+    /// someone on the other side.
+    pub opponent_kicked_reward: f32,
+    /// Paid to everyone who voted for whoever a vote kicks, if that was
+    /// someone on their own side: a penalty, so negative.
     pub ally_kicked_reward: f32,
-    /// Paid to everyone on the side that wins a game, and
-    /// [`loss_reward`](Self::loss_reward) to everyone on the other.
-    pub win_reward: f32,
-    pub loss_reward: f32,
 }
 
 impl Default for MutinyConfig {
@@ -189,14 +188,12 @@ impl Default for MutinyConfig {
             meetings_per_agent: 1,
             meeting_cooldown: 20,
             vote_steps: 30,
-            chore_reward: 0.5,
-            kill_reward: 0.25,
-            traitor_kicked_reward: 0.25,
-            crew_kicked_reward: 0.25,
-            ally_killed_reward: -0.25,
-            ally_kicked_reward: -0.25,
             win_reward: 1.0,
             loss_reward: -1.0,
+            chore_reward: 0.5,
+            kill_reward: 0.25,
+            opponent_kicked_reward: 0.25,
+            ally_kicked_reward: -0.25,
         }
     }
 }
@@ -407,6 +404,8 @@ struct Member {
     meetings_left: u32,
     /// What it has voted in the vote that is on.
     ballot: Option<Ballot>,
+    /// The shaping it has been paid this game, to take back at the end.
+    shaped: f32,
 }
 
 impl Member {
@@ -582,6 +581,9 @@ struct MutinyMetrics {
     games: f64,
     crew_reward: f64,
     traitor_reward: f64,
+    /// Shaping the games that ended had paid each side before taking it back.
+    crew_shaping: f64,
+    traitor_shaping: f64,
     wins_by_chores: f64,
     wins_by_vote: f64,
     traitor_wins: f64,
@@ -757,6 +759,7 @@ impl Mutiny {
                 attack_cooldown: self.config.attack_cooldown,
                 meetings_left: self.config.meetings_per_agent,
                 ballot: None,
+                shaped: 0.0,
             });
         }
 
@@ -1023,7 +1026,7 @@ impl Mutiny {
             state.map[target.idx()] = MutinyObs::ChoreButtonPressed;
             state.pressed.push(target);
             self.light_next(id);
-            self.pay(Role::Crew, self.press_reward(), timestep);
+            self.shape(id, self.press_reward(), timestep);
         } else if tile == MutinyObs::ChoreButton && member.role == Role::Traitor {
             // a traitor's press is only for show
             state.map[target.idx()] = MutinyObs::ChoreButtonPressed;
@@ -1052,10 +1055,8 @@ impl Mutiny {
             self.die(victim);
 
             self.state.members[id].attack_cooldown = self.config.attack_cooldown;
-            timestep.reward[id] += self.config.kill_reward;
-            self.metrics.traitor_reward += f64::from(self.config.kill_reward);
             self.metrics.kills += 1.0;
-            self.pay(Role::Crew, self.config.ally_killed_reward, timestep);
+            self.shape(id, self.config.kill_reward, timestep);
         }
     }
 
@@ -1203,9 +1204,9 @@ impl Mutiny {
         }
     }
 
-    /// Counts the vote, kicks whoever lost it, pays the other side for it
-    /// and docks its own, and sends everyone living back to where they
-    /// started the game.
+    /// Counts the vote, kicks whoever lost it, pays or docks everyone who
+    /// voted for that, and sends everyone living back to where they started
+    /// the game.
     fn end_vote(&mut self, timestep: &mut TimeStepMut) {
         let num_agents = self.config.num_agents;
         let votes: Vec<u32> = (0..num_agents)
@@ -1218,17 +1219,24 @@ impl Mutiny {
         if leaders == 1 && most > self.votes_for(Ballot::Skip) {
             let kicked = votes.iter().position(|&count| count == most).unwrap();
             let side = self.state.members[kicked].role;
-            match side {
-                Role::Crew => {
-                    self.metrics.kicked_crew += 1.0;
-                    self.pay(Role::Traitor, self.config.crew_kicked_reward, timestep);
+            *match side {
+                Role::Crew => &mut self.metrics.kicked_crew,
+                Role::Traitor => &mut self.metrics.kicked_traitors,
+            } += 1.0;
+            // the kick is the doing of whoever voted for it, and of no one
+            // else on their side
+            for voter in 0..num_agents {
+                let member = &self.state.members[voter];
+                if member.ballot != Some(Ballot::Kick(kicked)) {
+                    continue;
                 }
-                Role::Traitor => {
-                    self.metrics.kicked_traitors += 1.0;
-                    self.pay(Role::Crew, self.config.traitor_kicked_reward, timestep);
-                }
+                let reward = if member.role == side {
+                    self.config.ally_kicked_reward
+                } else {
+                    self.config.opponent_kicked_reward
+                };
+                self.shape(voter, reward, timestep);
             }
-            self.pay(side, self.config.ally_kicked_reward, timestep);
             self.die(kicked);
         }
 
@@ -1270,42 +1278,54 @@ impl Mutiny {
         }
     }
 
-    /// Pays `reward` to everyone on `role`'s side, dead or alive.
-    fn pay(&mut self, role: Role, reward: f32, timestep: &mut TimeStepMut) {
-        for (id, member) in self.state.members.iter().enumerate() {
-            if member.role != role {
-                continue;
-            }
-            timestep.reward[id] += reward;
-            match role {
-                Role::Crew => self.metrics.crew_reward += f64::from(reward),
-                Role::Traitor => self.metrics.traitor_reward += f64::from(reward),
-            }
+    /// Pays `id` a `reward`.
+    fn pay(&mut self, id: usize, reward: f32, timestep: &mut TimeStepMut) {
+        timestep.reward[id] += reward;
+        *match self.state.members[id].role {
+            Role::Crew => &mut self.metrics.crew_reward,
+            Role::Traitor => &mut self.metrics.traitor_reward,
+        } += f64::from(reward);
+    }
+
+    /// Pays `id` a shaping `reward`, on account: [`settle`](Self::settle)
+    /// takes it back when the game ends.
+    fn shape(&mut self, id: usize, reward: f32, timestep: &mut TimeStepMut) {
+        self.state.members[id].shaped += reward;
+        self.pay(id, reward, timestep);
+    }
+
+    /// Closes everyone's account for the game: takes back the shaping each
+    /// was paid over it and pays what `result` gives its side, so that its
+    /// rewards over the game sum to just that.
+    fn settle(&mut self, result: impl Fn(Role) -> f32, timestep: &mut TimeStepMut) {
+        for id in 0..self.config.num_agents {
+            let member = &mut self.state.members[id];
+            let shaped = std::mem::take(&mut member.shaped);
+            let role = member.role;
+            self.pay(id, result(role) - shaped, timestep);
         }
     }
 
-    /// What each press pays every loyal crew member: an even share of
-    /// [`chore_reward`](MutinyConfig::chore_reward) over all the presses the
-    /// crew owe at the start of a game.
+    /// What each press pays whoever makes it: an even share of
+    /// [`chore_reward`](MutinyConfig::chore_reward) over the presses a crew
+    /// member is dealt.
     fn press_reward(&self) -> f32 {
-        let crew = (self.config.num_agents - self.config.num_traitors) as u32;
-        let presses = crew * self.config.chores_per_agent * self.config.presses_per_chore;
-        self.config.chore_reward / presses.max(1) as f32
+        let presses = self.config.chores_per_agent * self.config.presses_per_chore;
+        self.config.chore_reward / presses as f32
     }
 
-    /// Pays both sides for a game that ended in `ending`; a crew win pays
-    /// the crew the chore shares still unclaimed as well.
+    /// Pays both sides for a game that ended in `ending`, less the shaping
+    /// each agent was paid on the way there.
     fn pay_out(&mut self, ending: Ending, timestep: &mut TimeStepMut) {
-        let (winner, loser) = match ending.winner() {
-            Role::Crew => (Role::Crew, Role::Traitor),
-            Role::Traitor => (Role::Traitor, Role::Crew),
-        };
-        self.pay(winner, self.config.win_reward, timestep);
-        self.pay(loser, self.config.loss_reward, timestep);
-        if winner == Role::Crew && self.state.chores_left > 0 {
-            let unclaimed = self.state.chores_left as f32 * self.press_reward();
-            self.pay(Role::Crew, unclaimed, timestep);
+        for member in &self.state.members {
+            *match member.role {
+                Role::Crew => &mut self.metrics.crew_shaping,
+                Role::Traitor => &mut self.metrics.traitor_shaping,
+            } += f64::from(member.shaped);
         }
+        let winner = ending.winner();
+        let (win, loss) = (self.config.win_reward, self.config.loss_reward);
+        self.settle(|role| if role == winner { win } else { loss }, timestep);
 
         self.metrics.games += 1.0;
         self.metrics.game_steps += f64::from(self.state.game_time);
@@ -1533,6 +1553,10 @@ impl Environment for Mutiny {
         if let Some(ending) = ending {
             self.pay_out(ending, timestep);
             self.new_game();
+        } else if self.state.time == self.length {
+            // the episode cuts the game short: no one won it, and no one
+            // keeps the shaping
+            self.settle(|_| 0.0, timestep);
         }
 
         self.encode_observations(timestep);
@@ -1552,6 +1576,8 @@ impl Environment for Mutiny {
             "reward": per(metrics.crew_reward + metrics.traitor_reward, self.config.num_agents),
             "crew_reward": per(metrics.crew_reward, crew),
             "traitor_reward": per(metrics.traitor_reward, traitors),
+            "crew_shaping": per(metrics.crew_shaping, crew),
+            "traitor_shaping": per(metrics.traitor_shaping, traitors),
             "games": metrics.games,
             "wins_by_chores": metrics.wins_by_chores / games,
             "wins_by_vote": metrics.wins_by_vote / games,

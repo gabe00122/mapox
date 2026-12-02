@@ -242,23 +242,20 @@ class RustMutinyConfig(BaseModel):
     # steps a vote lasts unless everyone living votes sooner
     vote_steps: int = 30
 
-    # paid to every loyal crew member over a game's chores: each press pays
-    # everyone an even share, and a crew win (by chores or by vote) pays the
-    # shares still unclaimed; and paid to a traitor per kill
-    chore_reward: float = 0.5
-    kill_reward: float = 0.25
-    # paid to every loyal crew member when a vote kicks a traitor, and to
-    # every traitor when a vote kicks a loyal crew member
-    traitor_kicked_reward: float = 0.25
-    crew_kicked_reward: float = 0.25
-    # penalties for losing one of your own side, paid to everyone on it, the
-    # one lost included: to the loyal crew per member killed, and to the
-    # kicked agent's side per kick
-    ally_killed_reward: float = -0.25
-    ally_kicked_reward: float = -0.25
-    # paid to everyone on the winning side of a game, and on the losing side
+    # paid to everyone on the winning side of a game, and on the losing side;
+    # an agent's rewards over a game sum to one of the two
     win_reward: float = 1.0
     loss_reward: float = -1.0
+
+    # potential-based shaping, paid to the agent that earns it and taken back
+    # from it when the game ends: to a crew member over the chores it is
+    # dealt, an even share a press; to a traitor per kill; and to everyone
+    # who voted for whoever a vote kicks, for kicking one of the other side
+    # or (a penalty) one of their own
+    chore_reward: float = 0.5
+    kill_reward: float = 0.25
+    opponent_kicked_reward: float = 0.25
+    ally_kicked_reward: float = -0.25
 
 
 class RustVecConfig(BaseModel):

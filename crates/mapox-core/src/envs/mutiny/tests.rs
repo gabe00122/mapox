@@ -140,6 +140,18 @@ fn cast(env: &mut Mutiny, buffers: &mut TimeStepBuffers, id: usize, ballot: Ball
     step(env, buffers, &[(id, toward(front, button))]);
 }
 
+/// Adds a step's rewards to what each agent has `earned`.
+fn tally(earned: &mut [f32], buffers: &TimeStepBuffers) {
+    for (total, reward) in earned.iter_mut().zip(&buffers.reward) {
+        *total += reward;
+    }
+}
+
+/// Whether two rewards are the same, give or take the rounding of a sum.
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-5
+}
+
 fn at(env: &Mutiny, id: usize) -> Position {
     env.state.members[id].position
 }
@@ -324,8 +336,9 @@ fn the_band_shows_a_traitor_who_its_fellows_are() {
 }
 
 /// Walking into the lit button presses it: the crew owe one press fewer,
-/// every loyal crew member is paid a share of the chore reward, another
-/// button in the room lights, and everyone sees the press for a step.
+/// whoever pressed it is paid a share of the chore reward and no one else
+/// is, another button in the room lights, and everyone sees the press for a
+/// step.
 #[test]
 fn walking_into_the_lit_button_does_a_chore() {
     let (mut env, mut buffers) = start(frigate());
@@ -349,13 +362,12 @@ fn walking_into_the_lit_button_does_a_chore() {
     let member = &env.state.members[worker];
     assert_eq!(member.position, from, "a button is not walked onto");
     assert_eq!(env.state.chores_left, 71);
-    let share = env.config.chore_reward / 72.0;
+    // a share for each of the twelve presses it was dealt
+    let share = env.config.chore_reward / 12.0;
     for id in 0..env.num_agents() {
-        let expected = match env.state.members[id].role {
-            Role::Crew => share,
-            Role::Traitor => 0.0,
-        };
+        let expected = if id == worker { share } else { 0.0 };
         assert_eq!(buffers.reward[id], expected, "agent {id}");
+        assert_eq!(env.state.members[id].shaped, expected, "agent {id}");
     }
     assert_eq!(member.chores[0].presses_left, 3);
 
@@ -479,11 +491,15 @@ fn an_attack_kills_the_crew_all_around() {
     assert_eq!(env.state.members[fellow].status, Status::Alive);
     assert_eq!(env.state.members[far].status, Status::Alive);
     assert_eq!(env.state.dead_crew, 2);
-    assert_eq!(buffers.reward[killer], 2.0 * env.config.kill_reward);
-    assert_eq!(buffers.reward[fellow], 0.0);
-    // each death costs every loyal crew member, the two killed included
-    for &id in &crew {
-        assert_eq!(buffers.reward[id], 2.0 * env.config.ally_killed_reward);
+    // each kill pays the killer, and no one else
+    for id in 0..env.num_agents() {
+        let expected = if id == killer {
+            2.0 * env.config.kill_reward
+        } else {
+            0.0
+        };
+        assert_eq!(buffers.reward[id], expected, "agent {id}");
+        assert_eq!(env.state.members[id].shaped, expected, "agent {id}");
     }
 
     // the band counts the dead for everyone, and the cooldown for the killer
@@ -983,16 +999,16 @@ fn the_most_voted_is_kicked() {
     assert!(!buffers.terminated[suspect], "one traitor is left");
 }
 
-/// A kick pays everyone on the side the kicked agent was not on, and docks
-/// everyone on its own, the kicked and the dead among them, on the step the
-/// vote ends.
+/// A kick pays whoever voted for it if the kicked agent was on the other
+/// side and docks them if it was on their own, on the step the vote ends.
+/// No one else is paid or docked: not the rest of either side, and not
+/// whoever voted for something else.
 #[test]
-fn a_kick_pays_the_other_side_and_docks_its_own() {
+fn a_kick_pays_or_docks_whoever_voted_for_it() {
     for kick_traitor in [true, false] {
         let (mut env, mut buffers) = start(MutinyConfig {
-            vote_steps: 4,
-            traitor_kicked_reward: 0.5,
-            crew_kicked_reward: 0.125,
+            vote_steps: 5,
+            opponent_kicked_reward: 0.5,
             ally_kicked_reward: -0.75,
             ..frigate()
         });
@@ -1002,30 +1018,36 @@ fn a_kick_pays_the_other_side_and_docks_its_own() {
         env.die(crew[4]);
         env.start_vote();
 
-        for &voter in &crew[..3] {
+        let voters = [crew[0], crew[1], crew[2], traitors[1]];
+        for &voter in &voters {
             cast(&mut env, &mut buffers, voter, Ballot::Kick(suspect));
             assert!(buffers.reward.iter().all(|&reward| reward == 0.0));
         }
         cast(&mut env, &mut buffers, crew[3], Ballot::Skip);
         assert_eq!(env.state.phase, Phase::Play);
         assert_eq!(env.state.members[suspect].status, Status::Dead);
+        assert!(buffers.terminated.iter().all(|&terminated| !terminated));
 
         let (crew_reward, traitor_reward) = if kick_traitor {
             (0.5, -0.75)
         } else {
-            (-0.75, 0.125)
+            (-0.75, 0.5)
         };
         for id in 0..env.num_agents() {
-            let expected = if crew.contains(&id) {
-                crew_reward
-            } else {
-                traitor_reward
+            let expected = match env.state.members[id].role {
+                _ if !voters.contains(&id) => 0.0,
+                Role::Crew => crew_reward,
+                Role::Traitor => traitor_reward,
             };
             assert_eq!(buffers.reward[id], expected, "agent {id}");
+            assert_eq!(env.state.members[id].shaped, expected, "agent {id}");
         }
-        let metrics = env.consume_metrics();
-        assert_eq!(metrics["crew_reward"], crew_reward);
-        assert_eq!(metrics["traitor_reward"], traitor_reward);
+        let kicked = if kick_traitor {
+            "kicked_traitors"
+        } else {
+            "kicked_crew"
+        };
+        assert_eq!(env.consume_metrics()[kicked], 1.0);
     }
 }
 
@@ -1072,8 +1094,9 @@ fn a_vote_ends_once_everyone_living_has_voted() {
 }
 
 /// The last press of the last chore wins the game for the crew: everyone on
-/// each side is paid, dead or alive, and a new game is dealt at once.
-/// With every press claimed, the win pays no chore shares on top.
+/// each side is paid, dead or alive, and a new game is dealt at once. The
+/// press pays whoever made it nothing on top: its share is taken back on the
+/// same step.
 #[test]
 fn the_crew_win_by_finishing_their_chores() {
     let (mut env, mut buffers) = start(frigate());
@@ -1102,18 +1125,10 @@ fn the_crew_win_by_finishing_their_chores() {
             Role::Crew => env.config.win_reward,
             Role::Traitor => env.config.loss_reward,
         };
-        let chore = match roles[id] {
-            Role::Crew => env.config.chore_reward / 72.0,
-            Role::Traitor => 0.0,
-        };
-        assert_eq!(buffers.reward[id], side + chore, "agent {id}");
+        assert!(close(buffers.reward[id], side), "agent {id}");
         assert!(buffers.terminated[id]);
     }
-    assert_eq!(
-        buffers.reward[crew[1]],
-        1.0 + env.config.chore_reward / 72.0,
-        "the dead win too"
-    );
+    assert_eq!(buffers.reward[crew[1]], 1.0, "the dead win too");
     assert_eq!(buffers.reward[traitors[0]], -1.0);
 
     // the observation is the next game's first
@@ -1158,70 +1173,68 @@ fn the_crew_win_by_kicking_every_traitor() {
     }
     cast(&mut env, &mut buffers, traitors[0], Ballot::Skip);
     assert!(buffers.terminated.iter().all(|&terminated| terminated));
-    // the kick pays the crew on top of the win, and so does every chore
-    // share, none pressed; and it costs the traitor on top of the loss
+    // the kick that wins it pays those who voted for it nothing on top
     for &id in &crew {
-        assert_eq!(
-            buffers.reward[id],
-            1.0 + env.config.traitor_kicked_reward + env.config.chore_reward,
-            "agent {id}"
-        );
+        assert_eq!(buffers.reward[id], 1.0, "agent {id}");
     }
-    assert_eq!(
-        buffers.reward[traitors[0]],
-        -1.0 + env.config.ally_kicked_reward
-    );
+    assert_eq!(buffers.reward[traitors[0]], -1.0);
     assert_eq!(env.consume_metrics()["wins_by_vote"], 1.0);
 }
 
-/// Every crew win is worth the same: the presses before a win by vote pay
-/// shares to the whole crew, and the win pays out the rest, so each loyal
-/// crew member earns the whole chore reward either way.
+/// Shaping is paid on account. Whatever an agent was paid for its presses
+/// and its votes on the way to a win, the game's last step takes back, so
+/// that its rewards over the game sum to the win reward and no more.
 #[test]
-fn a_crew_win_by_vote_pays_out_the_unclaimed_chores() {
+fn a_win_takes_back_the_shaping() {
     let (mut env, mut buffers) = start(MutinyConfig {
         num_traitors: 1,
         ..frigate()
     });
     let (traitors, crew) = sides(&env);
     let mut earned = vec![0.0f32; env.num_agents()];
-    let mut tally = |buffers: &TimeStepBuffers| {
-        for (total, reward) in earned.iter_mut().zip(&buffers.reward) {
-            *total += reward;
-        }
-    };
 
     for &worker in &crew[..2] {
         for _ in 0..3 {
             press_lit(&mut env, &mut buffers, worker);
-            tally(&buffers);
+            tally(&mut earned, &buffers);
         }
     }
     assert_eq!(env.state.chores_left, 84 - 6);
+    let presses = 3.0 * env.config.chore_reward / 12.0;
+    for (slot, &id) in crew.iter().enumerate() {
+        let expected = if slot < 2 { presses } else { 0.0 };
+        assert!(close(earned[id], expected), "agent {id}: {}", earned[id]);
+    }
 
     env.erase_members();
     env.start_vote();
     for &id in &crew {
         cast(&mut env, &mut buffers, id, Ballot::Kick(traitors[0]));
-        tally(&buffers);
+        tally(&mut earned, &buffers);
     }
     cast(&mut env, &mut buffers, traitors[0], Ballot::Skip);
-    tally(&buffers);
+    tally(&mut earned, &buffers);
     assert!(buffers.terminated.iter().all(|&terminated| terminated));
 
     let config = &env.config;
     for &id in &crew {
-        let expected = config.win_reward + config.traitor_kicked_reward + config.chore_reward;
         assert!(
-            (earned[id] - expected).abs() < 1e-5,
+            close(earned[id], config.win_reward),
             "agent {id}: {}",
             earned[id]
         );
     }
-    assert_eq!(
-        earned[traitors[0]],
-        config.loss_reward + config.ally_kicked_reward
-    );
+    assert_eq!(earned[traitors[0]], config.loss_reward);
+
+    // the metrics count what the game paid in the end, and the shaping on
+    // the way there apart: two crew pressed, and all seven voted
+    let shaping = (2.0 * presses + 7.0 * config.opponent_kicked_reward) / 7.0;
+    let metrics = env.consume_metrics();
+    let metric = |name: &str| metrics[name].as_f64().unwrap() as f32;
+    assert!(close(metric("crew_reward"), 1.0), "{metrics}");
+    assert!(close(metric("traitor_reward"), -1.0), "{metrics}");
+    assert!(close(metric("crew_shaping"), shaping), "{metrics}");
+    assert_eq!(metric("traitor_shaping"), 0.0);
 }
 
 /// The traitors win once they are as many as the loyal crew left alive.
@@ -1242,16 +1255,96 @@ fn the_traitors_win_by_matching_the_crew() {
     step(&mut env, &mut buffers, &[(killer, Attack)]);
 
     assert!(buffers.terminated.iter().all(|&terminated| terminated));
-    assert_eq!(buffers.reward[killer], 1.0 + 2.0 * env.config.kill_reward);
+    assert_eq!(buffers.reward[killer], 1.0);
     for &id in &crew {
-        assert_eq!(
-            buffers.reward[id],
-            -1.0 + 2.0 * env.config.ally_killed_reward
-        );
+        assert_eq!(buffers.reward[id], -1.0);
     }
     let metrics = env.consume_metrics();
     assert_eq!(metrics["traitor_wins"], 1.0);
     assert_eq!(metrics["kills"], 2.0);
+}
+
+/// A loss takes the shaping back too: the crew's presses and the traitor's
+/// kills leave each with the loss reward and the win reward.
+#[test]
+fn a_loss_takes_back_the_shaping() {
+    let (mut env, mut buffers) = start(MutinyConfig {
+        num_agents: 4,
+        num_traitors: 1,
+        ..frigate()
+    });
+    let (traitors, crew) = sides(&env);
+    let killer = traitors[0];
+    let mut earned = vec![0.0f32; env.num_agents()];
+
+    for _ in 0..5 {
+        press_lit(&mut env, &mut buffers, crew[2]);
+        tally(&mut earned, &buffers);
+    }
+    assert_eq!(env.state.chores_left, 36 - 5);
+    assert!(close(earned[crew[2]], 5.0 * env.config.chore_reward / 12.0));
+
+    place(&mut env, killer, deck(15, 16));
+    place(&mut env, crew[0], deck(14, 16));
+    place(&mut env, crew[1], deck(16, 16));
+    arm(&mut env, killer);
+    step(&mut env, &mut buffers, &[(killer, Attack)]);
+    tally(&mut earned, &buffers);
+    assert!(buffers.terminated.iter().all(|&terminated| terminated));
+
+    for &id in &crew {
+        assert!(
+            close(earned[id], env.config.loss_reward),
+            "agent {id}: {}",
+            earned[id]
+        );
+    }
+    assert_eq!(earned[killer], env.config.win_reward);
+    assert_eq!(env.consume_metrics()["traitor_shaping"], 0.5);
+}
+
+/// Voting out one of your own is docked only until the game ends: the crew
+/// who kicked a crewmate and went on to lose are left with the loss reward,
+/// the same as the crew who did not.
+#[test]
+fn a_kicked_ally_is_settled_at_the_end_too() {
+    let (mut env, mut buffers) = start(MutinyConfig {
+        num_agents: 5,
+        num_traitors: 1,
+        vote_steps: 3,
+        ..frigate()
+    });
+    let (traitors, crew) = sides(&env);
+    let killer = traitors[0];
+    let mut earned = vec![0.0f32; env.num_agents()];
+
+    env.erase_members();
+    env.start_vote();
+    for &voter in &[crew[0], crew[1], killer] {
+        cast(&mut env, &mut buffers, voter, Ballot::Kick(crew[3]));
+        tally(&mut earned, &buffers);
+    }
+    assert_eq!(env.state.members[crew[3]].status, Status::Dead);
+    assert!(buffers.terminated.iter().all(|&terminated| !terminated));
+    let config = env.config.clone();
+    assert_eq!(earned[crew[0]], config.ally_kicked_reward);
+    assert_eq!(earned[crew[1]], config.ally_kicked_reward);
+    assert_eq!(earned[crew[2]], 0.0);
+    assert_eq!(earned[crew[3]], 0.0);
+    assert_eq!(earned[killer], config.opponent_kicked_reward);
+
+    place(&mut env, killer, deck(15, 16));
+    place(&mut env, crew[0], deck(14, 16));
+    place(&mut env, crew[1], deck(16, 16));
+    arm(&mut env, killer);
+    step(&mut env, &mut buffers, &[(killer, Attack)]);
+    tally(&mut earned, &buffers);
+    assert!(buffers.terminated.iter().all(|&terminated| terminated));
+
+    for &id in &crew {
+        assert_eq!(earned[id], config.loss_reward, "agent {id}");
+    }
+    assert_eq!(earned[killer], config.win_reward);
 }
 
 /// A game has no clock of its own: however long everyone waits, it goes on
@@ -1283,6 +1376,30 @@ fn the_episode_ends_at_its_length() {
         assert!(buffers.terminated.iter().all(|&done| done == (time == 3)));
         assert!(buffers.reward.iter().all(|&reward| reward == 0.0));
     }
+}
+
+/// A game the episode cuts short has no result, so its last step takes back
+/// the shaping and everyone's rewards over it sum to nothing.
+#[test]
+fn a_game_cut_short_takes_back_the_shaping() {
+    let mut env = Mutiny::new(&frigate(), 3);
+    let mut buffers = TimeStepBuffers::new(&env);
+    env.reset(7, &mut buffers.view_mut());
+    let worker = sides(&env).1[0];
+    let share = env.config.chore_reward / 12.0;
+
+    press_lit(&mut env, &mut buffers, worker);
+    assert_eq!(buffers.reward[worker], share);
+    step(&mut env, &mut buffers, &[]);
+    assert_eq!(buffers.reward[worker], 0.0);
+    step(&mut env, &mut buffers, &[]);
+
+    assert!(buffers.terminated.iter().all(|&terminated| terminated));
+    for id in 0..env.num_agents() {
+        let expected = if id == worker { -share } else { 0.0 };
+        assert_eq!(buffers.reward[id], expected, "agent {id}");
+    }
+    assert_eq!(env.consume_metrics()["crew_reward"], 0.0);
 }
 
 /// A named ship is the only one dealt, and sizes the map on its own.
@@ -1502,8 +1619,10 @@ fn the_manifest_is_on_no_map_an_agent_sees() {
 }
 
 /// Whole games of legal random play on every ship, checking after each step
-/// that the map, the members and the chore count still agree, and that the
-/// dead are off the map and shown nothing.
+/// that the map, the members and the chore count still agree, that the
+/// dead are off the map and shown nothing, and that everyone's rewards add
+/// up: to the shaping on its account while a game is on, and to the win or
+/// the loss reward and nothing else once it ends.
 #[test]
 fn random_play_keeps_the_books_straight() {
     for map in [MutinyMap::Frigate, MutinyMap::Hauler, MutinyMap::Station] {
@@ -1525,11 +1644,35 @@ fn random_play_keeps_the_books_straight() {
         env.reset(3, &mut buffers.view_mut());
 
         let mut votes = 0;
+        let mut earned = vec![0.0f32; env.num_agents()];
+        let (mut shaped_crew, mut shaped_traitors) = (false, false);
         for _ in 0..6000 {
             policy.act(&buffers.view(), &mut actions).unwrap();
+            let traitors = with_role(&env, Role::Traitor);
             env.step(&actions, &mut buffers.view_mut());
             let state = &env.state;
             votes += usize::from(matches!(state.phase, Phase::Vote { .. }));
+
+            tally(&mut earned, &buffers);
+            if buffers.terminated[0] {
+                // the roles are the ones dealt for the game that ended
+                let won = earned.iter().filter(|&&total| close(total, 1.0)).count();
+                let traitors_won = close(earned[traitors[0]], 1.0);
+                assert_eq!(won, if traitors_won { 2 } else { 8 }, "{earned:?}");
+                for (id, &total) in earned.iter().enumerate() {
+                    let on_winning_side = traitors.contains(&id) == traitors_won;
+                    let result = if on_winning_side { 1.0 } else { -1.0 };
+                    assert!(close(total, result), "agent {id}: {earned:?}");
+                }
+                earned.fill(0.0);
+            }
+            for (id, member) in state.members.iter().enumerate() {
+                assert!(close(earned[id], member.shaped), "agent {id}");
+                match member.role {
+                    Role::Crew => shaped_crew |= member.shaped != 0.0,
+                    Role::Traitor => shaped_traitors |= member.shaped != 0.0,
+                }
+            }
 
             let mut open = HashSet::new();
             for (id, member) in state.members.iter().enumerate() {
@@ -1578,5 +1721,6 @@ fn random_play_keeps_the_books_straight() {
         assert!(metrics["kills"].as_f64().unwrap() > 0.0, "{metrics}");
         assert!(metrics["meetings"].as_f64().unwrap() > 0.0, "{metrics}");
         assert!(votes > 0);
+        assert!(shaped_crew && shaped_traitors);
     }
 }
