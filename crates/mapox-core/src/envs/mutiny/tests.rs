@@ -15,6 +15,16 @@ fn frigate() -> MutinyConfig {
     }
 }
 
+/// The frigate on a schedule that is easy to count: nothing is due for five
+/// steps, and then a press every other step.
+fn hurried() -> MutinyConfig {
+    MutinyConfig {
+        schedule_delay: 5,
+        schedule_steps: 144,
+        ..frigate()
+    }
+}
+
 fn start(config: MutinyConfig) -> (Mutiny, TimeStepBuffers) {
     let mut env = Mutiny::new(&config, 1 << 20);
     let mut buffers = TimeStepBuffers::new(&env);
@@ -240,12 +250,13 @@ fn the_band_shows_a_crew_member_its_role_and_the_counts() {
     (top[12], top[14]) = (UiDeadTraitors, Digit0);
     assert_eq!(band(&env, &buffers, crew[0], 1), top);
 
-    // 72 presses owed, the way to its own next one, and nothing counting
-    // down outside a vote
+    // 72 presses owed, all 72 of them allowed for now, the way to its own
+    // next one, and nothing counting down outside a vote
     let member = &env.state.members[crew[0]];
     let mut bottom = vec![UI; 15];
     (bottom[0], bottom[2], bottom[3]) = (UiChores, Digit7, Digit2);
-    bottom[5] = MutinyObs::arrow(member.lit.unwrap() - member.position);
+    (bottom[6], bottom[7]) = (Digit7, Digit2);
+    bottom[8] = MutinyObs::arrow(member.lit.unwrap() - member.position);
     assert_eq!(band(&env, &buffers, crew[0], 0), bottom);
 }
 
@@ -260,7 +271,7 @@ fn the_band_points_a_crew_member_at_its_lit_button() {
     let from = deck(15, 7);
     place(&mut env, me, from);
 
-    let pointer = |env: &Mutiny, id: usize| band(env, &observe(env), id, 0)[5];
+    let pointer = |env: &Mutiny, id: usize| band(env, &observe(env), id, 0)[8];
     for ((x, y), arrow) in [
         ((0, 9), ArrowUp),
         ((9, 9), ArrowUpRight),
@@ -320,7 +331,7 @@ fn the_band_shows_a_traitor_who_its_fellows_are() {
     );
 
     let bottom = band(&env, &buffers, me, 0);
-    assert_eq!(&bottom[5..8], &[UiAttack, Digit3, Digit0]);
+    assert_eq!(&bottom[8..11], &[UiAttack, Digit3, Digit0]);
 
     // a dead fellow is drawn as its corpse
     env.die(fellow);
@@ -429,7 +440,11 @@ fn an_unlit_button_does_nothing() {
 /// counts for nothing.
 #[test]
 fn a_traitors_presses_are_for_show() {
-    let (mut env, mut buffers) = start(frigate());
+    // going round every button takes longer than a schedule would allow
+    let (mut env, mut buffers) = start(MutinyConfig {
+        schedule_steps: 0,
+        ..frigate()
+    });
     let (traitors, crew) = sides(&env);
     let (traitor, watcher) = (traitors[0], crew[0]);
     env.state.members[watcher].lit = None;
@@ -508,7 +523,7 @@ fn an_attack_kills_the_crew_all_around() {
         &[UiDeadCrew, UI, Digit2]
     );
     assert_eq!(
-        &band(&env, &buffers, killer, 0)[5..8],
+        &band(&env, &buffers, killer, 0)[8..11],
         &[UiAttack, Digit2, Digit9]
     );
     assert!(!legal(&buffers, killer).contains(&Attack));
@@ -1128,8 +1143,11 @@ fn the_crew_win_by_finishing_their_chores() {
         assert!(close(buffers.reward[id], side), "agent {id}");
         assert!(buffers.terminated[id]);
     }
-    assert_eq!(buffers.reward[crew[1]], 1.0, "the dead win too");
-    assert_eq!(buffers.reward[traitors[0]], -1.0);
+    assert_eq!(
+        buffers.reward[crew[1]], env.config.win_reward,
+        "the dead win too"
+    );
+    assert_eq!(buffers.reward[traitors[0]], env.config.loss_reward);
 
     // the observation is the next game's first
     assert_eq!(env.state.game_time, 0);
@@ -1175,9 +1193,9 @@ fn the_crew_win_by_kicking_every_traitor() {
     assert!(buffers.terminated.iter().all(|&terminated| terminated));
     // the kick that wins it pays those who voted for it nothing on top
     for &id in &crew {
-        assert_eq!(buffers.reward[id], 1.0, "agent {id}");
+        assert_eq!(buffers.reward[id], env.config.win_reward, "agent {id}");
     }
-    assert_eq!(buffers.reward[traitors[0]], -1.0);
+    assert_eq!(buffers.reward[traitors[0]], env.config.loss_reward);
     assert_eq!(env.consume_metrics()["wins_by_vote"], 1.0);
 }
 
@@ -1216,7 +1234,7 @@ fn a_win_takes_back_the_shaping() {
     tally(&mut earned, &buffers);
     assert!(buffers.terminated.iter().all(|&terminated| terminated));
 
-    let config = &env.config;
+    let config = env.config.clone();
     for &id in &crew {
         assert!(
             close(earned[id], config.win_reward),
@@ -1231,8 +1249,11 @@ fn a_win_takes_back_the_shaping() {
     let shaping = (2.0 * presses + 7.0 * config.opponent_kicked_reward) / 7.0;
     let metrics = env.consume_metrics();
     let metric = |name: &str| metrics[name].as_f64().unwrap() as f32;
-    assert!(close(metric("crew_reward"), 1.0), "{metrics}");
-    assert!(close(metric("traitor_reward"), -1.0), "{metrics}");
+    assert!(close(metric("crew_reward"), config.win_reward), "{metrics}");
+    assert!(
+        close(metric("traitor_reward"), config.loss_reward),
+        "{metrics}"
+    );
     assert!(close(metric("crew_shaping"), shaping), "{metrics}");
     assert_eq!(metric("traitor_shaping"), 0.0);
 }
@@ -1255,9 +1276,9 @@ fn the_traitors_win_by_matching_the_crew() {
     step(&mut env, &mut buffers, &[(killer, Attack)]);
 
     assert!(buffers.terminated.iter().all(|&terminated| terminated));
-    assert_eq!(buffers.reward[killer], 1.0);
+    assert_eq!(buffers.reward[killer], env.config.win_reward);
     for &id in &crew {
-        assert_eq!(buffers.reward[id], -1.0);
+        assert_eq!(buffers.reward[id], env.config.loss_reward);
     }
     let metrics = env.consume_metrics();
     assert_eq!(metrics["traitor_wins"], 1.0);
@@ -1300,7 +1321,9 @@ fn a_loss_takes_back_the_shaping() {
         );
     }
     assert_eq!(earned[killer], env.config.win_reward);
-    assert_eq!(env.consume_metrics()["traitor_shaping"], 0.5);
+    // one traitor, paid for the two kills that won it
+    let kills = f64::from(2.0 * env.config.kill_reward);
+    assert_eq!(env.consume_metrics()["traitor_shaping"], kills);
 }
 
 /// Voting out one of your own is docked only until the game ends: the crew
@@ -1347,18 +1370,150 @@ fn a_kicked_ally_is_settled_at_the_end_too() {
     assert_eq!(earned[killer], config.win_reward);
 }
 
-/// A game has no clock of its own: however long everyone waits, it goes on
-/// and no one is paid for it.
+/// The band's four cells for the schedule: a blank, and the most presses
+/// the crew may still owe.
+fn schedule_shown(env: &Mutiny, id: usize) -> Vec<MutinyObs> {
+    band(env, &observe(env), id, 0)[4..8].to_vec()
+}
+
+/// Steps the env with everyone waiting until the game ends, and returns how
+/// many steps that took.
+fn wait_out(env: &mut Mutiny, buffers: &mut TimeStepBuffers) -> u32 {
+    for waited in 1..=1000 {
+        step(env, buffers, &[]);
+        if buffers.terminated[0] {
+            return waited;
+        }
+    }
+    panic!("the game never ended");
+}
+
+/// The schedule allows every press through its delay and then one fewer at
+/// an even pace, so a crew that waits owes more than it allows as soon as
+/// the first press falls due, and loses the game to the traitors there.
 #[test]
-fn waiting_wins_the_game_for_no_one() {
-    let (mut env, mut buffers) = start(frigate());
+fn waiting_loses_the_game_for_the_crew() {
+    let (mut env, mut buffers) = start(hurried());
+    let (traitors, crew) = sides(&env);
+
+    // five steps of delay, and the first of the two steps a press is given
+    for _ in 0..6 {
+        step(&mut env, &mut buffers, &[]);
+        assert!(buffers.terminated.iter().all(|&terminated| !terminated));
+        assert!(buffers.reward.iter().all(|&reward| reward == 0.0));
+        assert_eq!(env.allowed(), 72);
+        assert_eq!(
+            schedule_shown(&env, crew[0]),
+            [UI, UI, Digit7, Digit2]
+        );
+    }
+
+    step(&mut env, &mut buffers, &[]);
+    assert!(buffers.terminated.iter().all(|&terminated| terminated));
+    for &id in &traitors {
+        assert_eq!(buffers.reward[id], env.config.win_reward);
+    }
+    for &id in &crew {
+        assert_eq!(buffers.reward[id], env.config.loss_reward);
+    }
+    // the next game's schedule starts over
+    assert_eq!(env.state.play_time, 0);
+    assert_eq!(env.allowed(), 72);
+
+    let metrics = env.consume_metrics();
+    assert_eq!(metrics["games"], 1.0);
+    assert_eq!(metrics["traitor_wins"], 1.0);
+    assert_eq!(metrics["behind_schedule"], 1.0);
+}
+
+/// A press made before it is due stays made: the crew are that much ahead
+/// of the schedule, and it has to run down past them before they lose.
+#[test]
+fn a_press_ahead_of_schedule_is_time_in_hand() {
+    let (mut env, mut buffers) = start(hurried());
+    let (traitors, crew) = sides(&env);
+
+    // each press in the first three steps buys the two steps it was given
+    for (presses, &worker) in crew[..3].iter().enumerate() {
+        press_lit(&mut env, &mut buffers, worker);
+        assert_eq!(env.state.chores_left, 71 - presses as u32);
+        assert_eq!(env.allowed(), 72, "nothing is due yet");
+    }
+    // a waiting crew lasts 6 steps, and this one 6 more than that
+    assert_eq!(3 + wait_out(&mut env, &mut buffers), 13);
+    assert_eq!(buffers.reward[traitors[0]], env.config.win_reward);
+
+    // the band shows both counts, and the schedule closing on the crew
+    let (mut env, mut buffers) = start(hurried());
+    let worker = sides(&env).1[0];
+    press_lit(&mut env, &mut buffers, worker);
+    for _ in 0..7 {
+        step(&mut env, &mut buffers, &[]);
+    }
+    assert_eq!(
+        &band(&env, &buffers, worker, 0)[..8],
+        &[UiChores, UI, Digit7, Digit1, UI, UI, Digit7, Digit1]
+    );
+}
+
+/// Steps spent in a vote are not steps of play: the schedule stands still
+/// until the vote is over.
+#[test]
+fn a_vote_does_not_count_against_the_schedule() {
+    let (mut env, mut buffers) = start(hurried());
+    for _ in 0..4 {
+        step(&mut env, &mut buffers, &[]);
+    }
+
+    env.start_vote();
+    for _ in 0..env.config.vote_steps {
+        assert!(matches!(env.state.phase, Phase::Vote { .. }));
+        step(&mut env, &mut buffers, &[]);
+        assert!(buffers.terminated.iter().all(|&terminated| !terminated));
+        assert_eq!(env.state.play_time, 4);
+        assert_eq!(schedule_shown(&env, 0), [UI, UI, Digit7, Digit2]);
+    }
+    assert_eq!(env.state.phase, Phase::Play);
+
+    // and picks up where it left off: 4 of a waiting crew's 6 steps are gone
+    assert_eq!(wait_out(&mut env, &mut buffers), 3);
+    assert_eq!(env.consume_metrics()["behind_schedule"], 1.0);
+}
+
+/// A kill does not move the schedule. The dead crew's chores pass to the
+/// living, who owe them by the same step as before.
+#[test]
+fn the_schedule_does_not_wait_for_the_dead() {
+    let (mut env, mut buffers) = start(hurried());
+    let (_, crew) = sides(&env);
+
+    env.erase_members();
+    env.die(crew[0]);
+    env.die(crew[1]);
+    env.paint_members();
+    assert_eq!(env.state.chores_left, 72);
+    assert_eq!(env.allowed(), 72);
+    assert_eq!(wait_out(&mut env, &mut buffers), 7);
+    assert_eq!(env.consume_metrics()["behind_schedule"], 1.0);
+}
+
+/// With no schedule a game has no clock of its own: however long everyone
+/// waits, it goes on and no one is paid for it.
+#[test]
+fn with_no_schedule_waiting_wins_the_game_for_no_one() {
+    let (mut env, mut buffers) = start(MutinyConfig {
+        schedule_steps: 0,
+        ..frigate()
+    });
 
     for _ in 0..2000 {
         step(&mut env, &mut buffers, &[]);
         assert!(buffers.terminated.iter().all(|&terminated| !terminated));
         assert!(buffers.reward.iter().all(|&reward| reward == 0.0));
     }
-    // nothing counts down in the band outside a vote
+    // the band has no schedule to show, and nothing counts down in it
+    // outside a vote
+    assert_eq!(schedule_shown(&env, 0), [UI; 4]);
     assert_eq!(&band(&env, &buffers, 0, 0)[11..], &[UI; 4]);
     assert_eq!(env.consume_metrics()["games"], 0.0);
 }
@@ -1534,9 +1689,10 @@ fn manifest_row(env: &Mutiny, id: usize) -> [MutinyObs; 3] {
     [0, 1, 2].map(|part| manifest(env, x + part, row))
 }
 
-/// The manifest tells the bird's-eye view what the crew are left to guess:
-/// the presses still owed, who the traitors are, and who has a vote left to
-/// call.
+/// The manifest tells the bird's-eye view what the crew are left to guess,
+/// under the two counts their bands show them too: the presses still owed
+/// and the most the schedule allows, then who the traitors are, and who has
+/// a vote left to call.
 #[test]
 fn the_manifest_shows_the_chores_the_traitors_and_the_meetings_used() {
     let (mut env, mut buffers) = start(frigate());
@@ -1547,6 +1703,8 @@ fn the_manifest_shows_the_chores_the_traitors_and_the_meetings_used() {
 
     let owed = |env: &Mutiny| [0, 1, 2, 3].map(|x| manifest(env, x, 0));
     assert_eq!(owed(&env), [UiChores, UI, Digit7, Digit2]);
+    let allowed = [0, 1, 2, 3].map(|x| manifest(&env, x, 1));
+    assert_eq!(allowed, [UI, UI, Digit7, Digit2]);
     for id in 0..env.num_agents() {
         let role = if traitors.contains(&id) {
             UiRoleTraitor
@@ -1656,12 +1814,13 @@ fn random_play_keeps_the_books_straight() {
             tally(&mut earned, &buffers);
             if buffers.terminated[0] {
                 // the roles are the ones dealt for the game that ended
-                let won = earned.iter().filter(|&&total| close(total, 1.0)).count();
-                let traitors_won = close(earned[traitors[0]], 1.0);
+                let (win, loss) = (env.config.win_reward, env.config.loss_reward);
+                let won = earned.iter().filter(|&&total| close(total, win)).count();
+                let traitors_won = close(earned[traitors[0]], win);
                 assert_eq!(won, if traitors_won { 2 } else { 8 }, "{earned:?}");
                 for (id, &total) in earned.iter().enumerate() {
                     let on_winning_side = traitors.contains(&id) == traitors_won;
-                    let result = if on_winning_side { 1.0 } else { -1.0 };
+                    let result = if on_winning_side { win } else { loss };
                     assert!(close(total, result), "agent {id}: {earned:?}");
                 }
                 earned.fill(0.0);
@@ -1722,5 +1881,101 @@ fn random_play_keeps_the_books_straight() {
         assert!(metrics["meetings"].as_f64().unwrap() > 0.0, "{metrics}");
         assert!(votes > 0);
         assert!(shaped_crew && shaped_traitors);
+    }
+}
+
+/// The first step of a shortest way for `id` to its lit button round
+/// whoever is in the way, or a wait if there is none just now.
+fn chase(env: &Mutiny, id: usize) -> MutinyAction {
+    let state = &env.state;
+    let member = &state.members[id];
+    let Some(button) = member.lit else {
+        return Noop;
+    };
+    let moves = [MoveUp, MoveRight, MoveDown, MoveLeft];
+
+    // breadth first out from the button, over open deck
+    let mut steps = Array2::from_elem(state.map.dim(), u32::MAX);
+    let mut queue = VecDeque::from([button]);
+    steps[button.idx()] = 0;
+    while let Some(cell) = queue.pop_front() {
+        for action in moves {
+            let next = cell + action.step().unwrap();
+            if state.map[next.idx()] == TileEmpty && steps[next.idx()] == u32::MAX {
+                steps[next.idx()] = steps[cell.idx()] + 1;
+                queue.push_back(next);
+            }
+        }
+    }
+    moves
+        .into_iter()
+        .map(|action| {
+            (
+                steps[(member.position + action.step().unwrap()).idx()],
+                action,
+            )
+        })
+        .filter(|&(away, _)| away != u32::MAX)
+        .min_by_key(|&(away, _)| away)
+        .map_or(Noop, |(_, action)| action)
+}
+
+/// The default schedule is one a crew can keep: on every ship, a crew that
+/// goes straight from each button to the next, with no one in its way and
+/// no one killed, finishes its chores with time in hand.
+#[test]
+fn a_crew_that_keeps_at_its_chores_keeps_ahead_of_the_schedule() {
+    for map in [MutinyMap::Frigate, MutinyMap::Hauler, MutinyMap::Station] {
+        for seed in 0..5 {
+            let (mut env, mut buffers) = start(MutinyConfig {
+                map,
+                ..Default::default()
+            });
+            env.reset(seed, &mut buffers.view_mut());
+            let mut rng = SmallRng::seed_from_u64(seed);
+            let (traitors, crew) = sides(&env);
+
+            // the traitors stand aside, on tiles the crew have no use for
+            let hiding = env.state.base_map.indexed_iter();
+            let hiding: Vec<Position> = hiding
+                .filter(|&(_, &tile)| tile == HidingSpot)
+                .map(|((x, y), _)| Position::new(x as i32, y as i32))
+                .collect();
+            env.erase_members();
+            for (&traitor, &tile) in traitors.iter().zip(&hiding) {
+                env.state.members[traitor].position = tile;
+            }
+            env.paint_members();
+
+            let mut least = u32::MAX;
+            while !buffers.terminated[0] {
+                if env.state.play_time > env.config.schedule_delay {
+                    least = least.min(env.allowed() - env.state.chores_left);
+                }
+                let moves: Vec<(usize, MutinyAction)> = crew
+                    .iter()
+                    .map(|&id| {
+                        // a step aside now and then gets two crew members
+                        // out of each other's way, and never onto the
+                        // meeting button
+                        let mut action = chase(&env, id);
+                        if action == Noop || rng.random_range(0..10) == 0 {
+                            action =
+                                [MoveUp, MoveRight, MoveDown, MoveLeft][rng.random_range(0..4)];
+                            let target = env.state.members[id].position + action.step().unwrap();
+                            if target == env.state.meeting_button {
+                                action = Noop;
+                            }
+                        }
+                        (id, action)
+                    })
+                    .collect();
+                step(&mut env, &mut buffers, &moves);
+            }
+
+            let metrics = env.consume_metrics();
+            assert_eq!(metrics["wins_by_chores"], 1.0, "{map:?}, seed {seed}");
+            assert!(least >= 3, "{map:?}, seed {seed}: {least} presses in hand");
+        }
     }
 }

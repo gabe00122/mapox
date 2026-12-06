@@ -242,20 +242,27 @@ class RustMutinyConfig(BaseModel):
     # steps a vote lasts unless everyone living votes sooner
     vote_steps: int = 30
 
+    # the schedule: the most presses the crew may still owe, all of them for
+    # the first schedule_delay steps of play and then fewer at an even pace,
+    # down to none schedule_steps later. The crew lose once they owe more.
+    # Steps spent in a vote do not count; schedule_steps 0 turns it off.
+    schedule_delay: int = 100
+    schedule_steps: int = 1000
+
     # paid to everyone on the winning side of a game, and on the losing side;
     # an agent's rewards over a game sum to one of the two
-    win_reward: float = 1.0
-    loss_reward: float = -1.0
+    win_reward: float = 5.0
+    loss_reward: float = -5.0
 
     # potential-based shaping, paid to the agent that earns it and taken back
     # from it when the game ends: to a crew member over the chores it is
     # dealt, an even share a press; to a traitor per kill; and to everyone
     # who voted for whoever a vote kicks, for kicking one of the other side
     # or (a penalty) one of their own
-    chore_reward: float = 0.5
-    kill_reward: float = 0.25
-    opponent_kicked_reward: float = 0.25
-    ally_kicked_reward: float = -0.25
+    chore_reward: float = 3.0
+    kill_reward: float = 1.0
+    opponent_kicked_reward: float = 1.0
+    ally_kicked_reward: float = -1.0
 
 
 class RustVecConfig(BaseModel):

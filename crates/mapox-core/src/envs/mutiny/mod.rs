@@ -46,10 +46,17 @@
 //! the attack and meeting cooldowns start over.
 //!
 //! The crew win when the chores are done or when no traitor is left; the
-//! traitors win when they are as many as the loyal crew still alive. A game
-//! has no clock of its own, so waiting wins it for no one. Everyone is
-//! flagged terminated, and the next game starts at once; the episode itself
-//! runs until `length`, like every env here.
+//! traitors win when they are as many as the loyal crew still alive, or when
+//! the crew fall behind schedule. The schedule is the most presses the crew
+//! may still owe: all they were dealt until `schedule_delay` steps into a
+//! game, and from then one fewer at an even pace, down to none
+//! `schedule_steps` later. Owing more than it allows loses the game, so
+//! waiting loses it for the crew. A press made early stays made, so being
+//! ahead of schedule costs nothing and is time in hand. Steps spent in a
+//! vote do not count against it, and a kill does not move it: the dead
+//! crew's chores still have to be done on time by whoever is left.
+//! Everyone is flagged terminated, and the next game starts at once; the
+//! episode itself runs until `length`, like every env here.
 //!
 //! The only reward a game is worth is its result, shared by a side: the win
 //! reward to everyone on the side that wins, dead or alive, and the loss
@@ -67,15 +74,16 @@
 //! The UI band's top row is the agent's role, then for a traitor its fellow
 //! traitors as they look (as corpses once dead), and at the right the count
 //! of loyal crew dead and of traitors dead. The row beneath is the button
-//! presses the crew still owe, then a traitor's attack cooldown or, for a
-//! loyal crew member outside a vote, an arrow pointing the way to the button
-//! its chore wants next, however far off, to the nearest eighth of a turn.
-//! At the right, while a vote is on, are the steps it has left.
+//! presses the crew still owe, then the most the schedule lets them owe by
+//! now, then a traitor's attack cooldown or, for a loyal crew member outside
+//! a vote, an arrow pointing the way to the button its chore wants next,
+//! however far off, to the nearest eighth of a turn. At the right, while a
+//! vote is on, are the steps it has left.
 //!
 //! Beside the vote room the bird's-eye view shows the manifest, a board that
-//! is on no map an agent sees: the button presses the crew still owe, and
-//! under them everyone aboard in order of agent id, down one column and then
-//! the next. Each is drawn as it looks, or as its corpse once dead, with the
+//! is on no map an agent sees: the button presses the crew still owe, the
+//! most the schedule lets them owe, and under those everyone aboard in order
+//! of agent id, down one column and then the next. Each is drawn as it looks, or as its corpse once dead, with the
 //! traitor's mark beside it if it is one, and then the meeting button: on
 //! while it has a vote left to call, and off once it has called them all.
 
@@ -151,6 +159,15 @@ pub struct MutinyConfig {
     /// Steps a vote lasts, unless everyone living votes sooner.
     pub vote_steps: u32,
 
+    /// Steps of play before the schedule starts to tighten: time to walk to
+    /// a first chore. Steps spent in a vote are not steps of play.
+    pub schedule_delay: u32,
+    /// Steps of play over which the schedule then runs down, at an even
+    /// pace, from every press the crew were dealt to none. The crew lose
+    /// the game once they owe more presses than it allows. 0 for no
+    /// schedule, and a game that waiting wins for no one.
+    pub schedule_steps: u32,
+
     /// Paid to everyone on the side that wins a game, dead or alive, and
     /// [`loss_reward`](Self::loss_reward) to everyone on the other. An
     /// agent's rewards over a game sum to one of the two.
@@ -188,12 +205,14 @@ impl Default for MutinyConfig {
             meetings_per_agent: 1,
             meeting_cooldown: 20,
             vote_steps: 30,
-            win_reward: 1.0,
-            loss_reward: -1.0,
-            chore_reward: 0.5,
-            kill_reward: 0.25,
-            opponent_kicked_reward: 0.25,
-            ally_kicked_reward: -0.25,
+            schedule_delay: 100,
+            schedule_steps: 1000,
+            win_reward: 5.0,
+            loss_reward: -5.0,
+            chore_reward: 3.0,
+            kill_reward: 1.0,
+            opponent_kicked_reward: 1.0,
+            ally_kicked_reward: -1.0,
         }
     }
 }
@@ -439,8 +458,9 @@ const VOTE_FLOOR: std::ops::RangeInclusive<i32> = 4..=7;
 const VOTE_BOARDS: [i32; 6] = [1, 2, 3, 8, 9, 10];
 
 /// Size of the manifest, the board the bird's-eye view shows left of the vote
-/// room: the presses the crew still owe along its top, a blank row, then
-/// [`MANIFEST_ROWS`] rows of agents in each of two columns.
+/// room: the presses the crew still owe along its top, the most the schedule
+/// lets them owe under that, then [`MANIFEST_ROWS`] rows of agents in each
+/// of two columns.
 const MANIFEST_WIDTH: i32 = 7;
 const MANIFEST_HEIGHT: i32 = 2 + MANIFEST_ROWS;
 const MANIFEST_ROWS: i32 = MAX_CREW.div_ceil(2) as i32;
@@ -550,6 +570,7 @@ struct MutinyState {
     order: Vec<usize>, // agent turn order
     time: usize,       // steps into the episode
     game_time: u32,    // steps into the game
+    play_time: u32,    // those of them spent outside a vote
     phase: Phase,
 
     base_map: Array2<MutinyObs>, // the ship and its fittings
@@ -570,7 +591,9 @@ struct MutinyState {
     /// Who called a vote this step, and then through the vote they called.
     callers: Vec<usize>,
     meeting_cooldown: u32,
-    /// Presses the loyal crew still owe between them.
+    /// Presses the loyal crew were dealt between them, and those they
+    /// still owe.
+    chores_dealt: u32,
     chores_left: u32,
     dead_crew: u32,
     dead_traitors: u32,
@@ -587,6 +610,8 @@ struct MutinyMetrics {
     wins_by_chores: f64,
     wins_by_vote: f64,
     traitor_wins: f64,
+    /// Those of the traitors' wins that the schedule handed them.
+    behind_schedule: f64,
     game_steps: f64,
     presses: f64,
     kills: f64,
@@ -604,13 +629,15 @@ enum Ending {
     TraitorsGone,
     /// The traitors are as many as the loyal crew alive.
     Overrun,
+    /// The crew owe more presses than the schedule allows.
+    BehindSchedule,
 }
 
 impl Ending {
     fn winner(self) -> Role {
         match self {
             Ending::ChoresDone | Ending::TraitorsGone => Role::Crew,
-            Ending::Overrun => Role::Traitor,
+            Ending::Overrun | Ending::BehindSchedule => Role::Traitor,
         }
     }
 }
@@ -665,8 +692,8 @@ impl Mutiny {
             "a crew member needs a chore to do"
         );
         // the band's rows: role, fellow traitors, then the two death counts;
-        // and chores, attack cooldown, then a vote's steps left
-        let band = (6 + config.num_traitors as i32).max(12);
+        // and chores, schedule, attack cooldown, then a vote's steps left
+        let band = (6 + config.num_traitors as i32).max(15);
         assert!(
             config.view_width >= band,
             "the UI band needs a view at least {band} wide"
@@ -691,6 +718,7 @@ impl Mutiny {
                 order: (0..config.num_agents).collect(),
                 time: 0,
                 game_time: 0,
+                play_time: 0,
                 phase: Phase::Play,
                 base_map: Array2::from_elem(geometry.grid(), MutinyObs::TileWall),
                 map: Array2::from_elem(geometry.grid(), MutinyObs::TileWall),
@@ -704,6 +732,7 @@ impl Mutiny {
                 slain: Vec::new(),
                 callers: Vec::new(),
                 meeting_cooldown: 0,
+                chores_dealt: 0,
                 chores_left: 0,
                 dead_crew: 0,
                 dead_traitors: 0,
@@ -780,8 +809,10 @@ impl Mutiny {
             }
             state.chores_left += self.config.chores_per_agent * self.config.presses_per_chore;
         }
+        state.chores_dealt = state.chores_left;
 
         state.game_time = 0;
+        state.play_time = 0;
         state.phase = Phase::Play;
         state.corpses.clear();
         state.pressed.clear();
@@ -1090,6 +1121,7 @@ impl Mutiny {
         }
         self.state.slain.clear();
 
+        self.state.play_time += 1;
         // The cooldowns run down after the actions, so the count an agent
         // is shown is the number of steps it still has to wait.
         self.state.meeting_cooldown = self.state.meeting_cooldown.saturating_sub(1);
@@ -1256,6 +1288,20 @@ impl Mutiny {
         self.paint_members();
     }
 
+    /// The most presses the schedule lets the crew still owe by now: all
+    /// they were dealt through the delay, then fewer at an even pace, each
+    /// press struck off only once its whole share of the steps has gone by.
+    fn allowed(&self) -> u32 {
+        let (delay, steps) = (self.config.schedule_delay, self.config.schedule_steps);
+        let dealt = self.state.chores_dealt;
+        if steps == 0 {
+            return dealt;
+        }
+        let elapsed = self.state.play_time.saturating_sub(delay).min(steps);
+        let due = u64::from(dealt) * u64::from(elapsed) / u64::from(steps);
+        dealt - due as u32
+    }
+
     /// How the game has ended, if it has.
     fn ending(&self) -> Option<Ending> {
         let living = |role: Role| {
@@ -1273,6 +1319,8 @@ impl Mutiny {
             Some(Ending::Overrun)
         } else if self.state.chores_left == 0 {
             Some(Ending::ChoresDone)
+        } else if self.state.chores_left > self.allowed() {
+            Some(Ending::BehindSchedule)
         } else {
             None
         }
@@ -1332,8 +1380,11 @@ impl Mutiny {
         *match ending {
             Ending::ChoresDone => &mut self.metrics.wins_by_chores,
             Ending::TraitorsGone => &mut self.metrics.wins_by_vote,
-            Ending::Overrun => &mut self.metrics.traitor_wins,
+            Ending::Overrun | Ending::BehindSchedule => &mut self.metrics.traitor_wins,
         } += 1.0;
+        if ending == Ending::BehindSchedule {
+            self.metrics.behind_schedule += 1.0;
+        }
     }
 
     /// Draws what `id`, who is alive, sees of the map into `view`.
@@ -1417,17 +1468,24 @@ impl Mutiny {
             state.chores_left,
             &DIGIT_TILES,
         );
-        if member.role == Role::Traitor {
-            band[[5, bottom]] = MutinyObs::UiAttack.into();
+        if self.config.schedule_steps > 0 {
             write_number(
-                band.slice_mut(s![6..8, bottom]),
+                band.slice_mut(s![5..8, bottom]),
+                self.allowed(),
+                &DIGIT_TILES,
+            );
+        }
+        if member.role == Role::Traitor {
+            band[[8, bottom]] = MutinyObs::UiAttack.into();
+            write_number(
+                band.slice_mut(s![9..11, bottom]),
                 member.attack_cooldown,
                 &DIGIT_TILES,
             );
         } else if state.phase == Phase::Play
             && let Some(button) = member.lit
         {
-            band[[5, bottom]] = MutinyObs::arrow(button - member.position).into();
+            band[[8, bottom]] = MutinyObs::arrow(button - member.position).into();
         }
         if let Phase::Vote { steps_left } = state.phase {
             band[[width - 4, bottom]] = MutinyObs::UiVote.into();
@@ -1457,6 +1515,14 @@ impl Mutiny {
             state.chores_left,
             &DIGIT_TILES,
         );
+        if self.config.schedule_steps > 0 {
+            let [left, under] = cell(0, 1);
+            write_number(
+                tilemap.slice_mut(s![left + 1..left + 4, under]),
+                self.allowed(),
+                &DIGIT_TILES,
+            );
+        }
 
         for (id, member) in state.members.iter().enumerate() {
             let x = id as i32 / MANIFEST_ROWS * MANIFEST_COLUMN;
@@ -1582,6 +1648,7 @@ impl Environment for Mutiny {
             "wins_by_chores": metrics.wins_by_chores / games,
             "wins_by_vote": metrics.wins_by_vote / games,
             "traitor_wins": metrics.traitor_wins / games,
+            "behind_schedule": metrics.behind_schedule / games,
             "game_steps": metrics.game_steps / games,
             "chore_presses": metrics.presses / games,
             "kills": metrics.kills / games,
