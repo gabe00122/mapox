@@ -1161,6 +1161,116 @@ fn the_crew_win_by_finishing_their_chores() {
     assert_eq!(metrics["traitor_wins"], 0.0);
 }
 
+/// With no traitors dealt, the game does not end at once: the crew play on
+/// and win only once every chore is done, even after voting one of their own
+/// out.
+#[test]
+fn with_no_traitors_the_crew_still_win_by_chores() {
+    let (mut env, mut buffers) = start(MutinyConfig {
+        num_agents: 4,
+        num_traitors: 0,
+        chores_per_agent: 1,
+        presses_per_chore: 2,
+        ..frigate()
+    });
+    let (traitors, crew) = sides(&env);
+    assert!(traitors.is_empty());
+    assert_eq!(crew.len(), 4);
+    assert_eq!(env.state.chores_left, 8);
+
+    // stepping does not hand out a TraitorsGone win
+    let mut earned = vec![0.0f32; env.num_agents()];
+    step(&mut env, &mut buffers, &[]);
+    tally(&mut earned, &buffers);
+    assert!(buffers.terminated.iter().all(|&terminated| !terminated));
+    assert!(buffers.reward.iter().all(|&reward| reward == 0.0));
+
+    // kicking a crewmate passes its chores on and keeps the game going
+    env.erase_members();
+    env.start_vote();
+    for &voter in &crew[..3] {
+        cast(&mut env, &mut buffers, voter, Ballot::Kick(crew[3]));
+        tally(&mut earned, &buffers);
+    }
+    cast(&mut env, &mut buffers, crew[3], Ballot::Skip);
+    tally(&mut earned, &buffers);
+    assert_eq!(env.state.phase, Phase::Play);
+    assert!(!env.state.members[crew[3]].alive());
+    assert!(buffers.terminated.iter().all(|&terminated| !terminated));
+    assert_eq!(env.state.chores_left, 8);
+
+    // finishing every press wins the game for everyone, dead or alive
+    for remaining in (0..8).rev() {
+        let worker = *crew
+            .iter()
+            .find(|&&id| env.state.members[id].lit.is_some())
+            .expect("someone still has a chore");
+        press_lit(&mut env, &mut buffers, worker);
+        tally(&mut earned, &buffers);
+        assert_eq!(
+            buffers.terminated.iter().all(|&done| done),
+            remaining == 0,
+            "{remaining} presses left"
+        );
+    }
+
+    for &id in &crew {
+        assert!(
+            close(earned[id], env.config.win_reward),
+            "agent {id}: {}",
+            earned[id]
+        );
+    }
+    assert_eq!(env.state.game_time, 0);
+    assert_eq!(env.state.chores_left, 8);
+    assert!(env.state.members.iter().all(Member::alive));
+
+    let metrics = env.consume_metrics();
+    assert_eq!(metrics["games"], 1.0);
+    assert_eq!(metrics["wins_by_chores"], 1.0);
+    assert_eq!(metrics["wins_by_vote"], 0.0);
+    assert_eq!(metrics["traitor_wins"], 0.0);
+    assert!(close(
+        metrics["crew_reward"].as_f64().unwrap() as f32,
+        env.config.win_reward
+    ));
+    assert_eq!(metrics["traitor_reward"], 0.0);
+}
+
+/// Even a lone crew member with no traitors plays against the schedule:
+/// waiting loses the game, and finishing its chores wins it.
+#[test]
+fn with_no_traitors_the_schedule_still_applies() {
+    let (mut env, mut buffers) = start(MutinyConfig {
+        num_agents: 1,
+        num_traitors: 0,
+        chores_per_agent: 1,
+        presses_per_chore: 2,
+        schedule_delay: 5,
+        schedule_steps: 4,
+        ..frigate()
+    });
+
+    assert_eq!(wait_out(&mut env, &mut buffers), 7);
+    assert_eq!(buffers.reward[0], env.config.loss_reward);
+    let metrics = env.consume_metrics();
+    assert_eq!(metrics["games"], 1.0);
+    assert_eq!(metrics["behind_schedule"], 1.0);
+    assert_eq!(metrics["wins_by_chores"], 0.0);
+
+    let mut earned = vec![0.0f32; 1];
+    for _ in 0..2 {
+        press_lit(&mut env, &mut buffers, 0);
+        tally(&mut earned, &buffers);
+    }
+    assert!(buffers.terminated[0]);
+    assert!(close(earned[0], env.config.win_reward));
+    let metrics = env.consume_metrics();
+    assert_eq!(metrics["games"], 1.0);
+    assert_eq!(metrics["wins_by_chores"], 1.0);
+    assert_eq!(metrics["behind_schedule"], 0.0);
+}
+
 /// Kicking the last traitor wins it too.
 #[test]
 fn the_crew_win_by_kicking_every_traitor() {

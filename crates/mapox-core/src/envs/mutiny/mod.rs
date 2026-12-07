@@ -45,12 +45,12 @@
 //! back to where they started the game, the corpses are cleared away, and
 //! the attack and meeting cooldowns start over.
 //!
-//! The crew win when the chores are done or when no traitor is left; the
-//! traitors win when they are as many as the loyal crew still alive, or when
-//! the crew fall behind schedule. The schedule is the most presses the crew
-//! may still owe: all they were dealt until `schedule_delay` steps into a
-//! game, and from then one fewer at an even pace, down to none
-//! `schedule_steps` later. Owing more than it allows loses the game, so
+//! The crew win when the chores are done or, if any traitors were dealt,
+//! when no traitor is left; the traitors win when they are as many as the
+//! loyal crew still alive, or when the crew fall behind schedule. The
+//! schedule is the most presses the crew may still owe: all they were dealt
+//! until `schedule_delay` steps into a game, and from then one fewer at an
+//! even pace, down to none `schedule_steps` later. Owing more than it allows loses the game, so
 //! waiting loses it for the crew. A press made early stays made, so being
 //! ahead of schedule costs nothing and is time in hand. Steps spent in a
 //! vote do not count against it, and a kill does not move it: the dead
@@ -132,7 +132,8 @@ const OFF_MAP: Position = Position { x: -1, y: -1 };
 pub struct MutinyConfig {
     /// Everyone aboard, traitors included; at most [`MAX_CREW`].
     pub num_agents: usize,
-    /// How many of them are dealt the traitor's role each game.
+    /// How many of them are dealt the traitor's role each game. With 0, the
+    /// game plays out on the chores and schedule alone.
     pub num_traitors: usize,
     pub map: MutinyMap,
 
@@ -625,7 +626,7 @@ struct MutinyMetrics {
 enum Ending {
     /// The crew pressed every button they owed.
     ChoresDone,
-    /// No traitor is left.
+    /// No traitor is left, in a game that dealt any.
     TraitorsGone,
     /// The traitors are as many as the loyal crew alive.
     Overrun,
@@ -1304,20 +1305,24 @@ impl Mutiny {
 
     /// How the game has ended, if it has.
     fn ending(&self) -> Option<Ending> {
-        let living = |role: Role| {
-            self.state
-                .members
-                .iter()
-                .filter(|member| member.role == role && member.alive())
-                .count()
-        };
-        let (crew, traitors) = (living(Role::Crew), living(Role::Traitor));
+        if self.config.num_traitors > 0 {
+            let living = |role: Role| {
+                self.state
+                    .members
+                    .iter()
+                    .filter(|member| member.role == role && member.alive())
+                    .count()
+            };
+            let (crew, traitors) = (living(Role::Crew), living(Role::Traitor));
+            if traitors == 0 {
+                return Some(Ending::TraitorsGone);
+            }
+            if traitors >= crew {
+                return Some(Ending::Overrun);
+            }
+        }
 
-        if traitors == 0 {
-            Some(Ending::TraitorsGone)
-        } else if traitors >= crew {
-            Some(Ending::Overrun)
-        } else if self.state.chores_left == 0 {
+        if self.state.chores_left == 0 {
             Some(Ending::ChoresDone)
         } else if self.state.chores_left > self.allowed() {
             Some(Ending::BehindSchedule)
