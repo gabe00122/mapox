@@ -6,11 +6,10 @@
 //! layout conversion to burn conventions happens here too:
 //!
 //! - `nnx.Linear` kernels are `[in, out]`, which is also burn's orientation.
-//! - the fused `nnx.LinearGeneral` qkv kernel is `[d_model, heads + 2 *
-//!   kv_heads, head_dim]`, query heads then key heads then value heads; it
-//!   flattens contiguously to `[d_model, (heads + 2 * kv_heads) * head_dim]`
-//!   and is split by column into the three projections. The out kernel
-//!   `[heads, head_dim, d_model]` flattens straight to the 2d matmul shape.
+//! - `nnx.LinearGeneral` `q_proj`/`k_proj`/`v_proj` kernels are
+//!   `[d_model, heads, head_dim]` (or `[d_model, kv_heads, head_dim]`) and the
+//!   out kernel is `[heads, head_dim, d_model]`; each flattens contiguously to
+//!   the 2d matmul shape.
 //! - `nnx.Conv` kernels are `[kh, kw, in, out]` (NHWC), permuted to burn's
 //!   `[out, in, kh, kw]` (NCHW).
 
@@ -149,39 +148,6 @@ impl<'a, B: Backend> Store<'a, B> {
         Ok(Tensor::from_data(TensorData::new(data, shape), self.device))
     }
 
-    /// Column blocks of a `[rows, sum(widths)]` matrix as separate
-    /// contiguous `[rows, width]` tensors, split on the host so the matmuls
-    /// never see a strided view.
-    fn split_columns(
-        &self,
-        name: &str,
-        rows: usize,
-        widths: &[usize],
-    ) -> Result<Vec<Tensor<B, 2>>, LoadError> {
-        let (data, stored) = self.raw(name)?;
-        let cols: usize = widths.iter().sum();
-        if data.len() != rows * cols {
-            return Err(format!(
-                "{name}: stored shape {stored:?} has {} elements, expected {rows}x{cols}",
-                data.len()
-            )
-            .into());
-        }
-        let mut start = 0;
-        Ok(widths
-            .iter()
-            .map(|&width| {
-                let block: Vec<f32> = data
-                    .chunks_exact(cols)
-                    .flat_map(|row| &row[start..start + width])
-                    .copied()
-                    .collect();
-                start += width;
-                Tensor::from_data(TensorData::new(block, [rows, width]), self.device)
-            })
-            .collect())
-    }
-
     fn exact<const D: usize>(
         &self,
         name: &str,
@@ -300,18 +266,19 @@ fn build_model<B: Backend>(
                     attn.rope_max_wavelength,
                     store.device,
                 );
-                let [query_proj, key_proj, value_proj]: [Tensor<B, 2>; 3] = store
-                    .split_columns(
-                        &format!("{name}.history.qkv_proj.kernel"),
-                        hidden,
-                        &[heads * head_dim, kv_heads * head_dim, kv_heads * head_dim],
-                    )?
-                    .try_into()
-                    .expect("three column blocks");
                 let attention = Attention {
-                    query_proj,
-                    key_proj,
-                    value_proj,
+                    query_proj: store.reshaped(
+                        &format!("{name}.history.q_proj.kernel"),
+                        [hidden, heads * head_dim],
+                    )?,
+                    key_proj: store.reshaped(
+                        &format!("{name}.history.k_proj.kernel"),
+                        [hidden, kv_heads * head_dim],
+                    )?,
+                    value_proj: store.reshaped(
+                        &format!("{name}.history.v_proj.kernel"),
+                        [hidden, kv_heads * head_dim],
+                    )?,
                     out_proj: store.reshaped(
                         &format!("{name}.history.out.kernel"),
                         [heads * head_dim, hidden],
